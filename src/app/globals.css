@@ -1,26 +1,57 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --nexgen-orange: #ff5a0a;
+  --nexgen-orange-hover: #e04a00;
+  --nexgen-black: #080808;
+  --nexgen-charcoal: #111111;
+  --nexgen-cream: #f5f3ed;
+  --nexgen-cream-elevated: #faf8f4;
+  --nexgen-white: #ffffff;
+  --nexgen-grey: #888888;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-nexgen-orange: var(--nexgen-orange);
+  --color-nexgen-orange-hover: var(--nexgen-orange-hover);
+  --color-nexgen-black: var(--nexgen-black);
+  --color-nexgen-charcoal: var(--nexgen-charcoal);
+  --color-nexgen-cream: var(--nexgen-cream);
+  --color-nexgen-cream-elevated: var(--nexgen-cream-elevated);
+  --color-nexgen-white: var(--nexgen-white);
+  --color-nexgen-grey: var(--nexgen-grey);
+  --font-display: var(--font-oswald), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+html {
+  scroll-behavior: smooth;
+  background-color: var(--nexgen-black);
+  color: var(--nexgen-white);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
   }
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
+  background-color: var(--nexgen-black);
+  color: var(--nexgen-white);
+  overflow-x: hidden;
+}
+
+::selection {
+  background-color: var(--nexgen-orange);
+  color: var(--nexgen-white);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
