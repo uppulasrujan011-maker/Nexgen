@@ -2,27 +2,24 @@
 
 import { useEffect, useState } from "react";
 import Image from "next/image";
-import Link from "next/link";
-import { ArrowUpRight, ChevronLeft, ChevronRight, X } from "lucide-react";
-import { CAFE_ITEMS, GALLERY_ITEMS } from "@/lib/config/site-data";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { GALLERY_ITEMS } from "@/lib/config/site-data";
 import { GalleryItem } from "@/types/domain";
-import { EditorialReveal, ImageReveal } from "@/components/motion/MotionPrimitives";
+import { EditorialReveal } from "@/components/motion/MotionPrimitives";
 
-const GALLERY_CATEGORIES: Array<"All" | GalleryItem["category"]> = [
+type Category = "All" | GalleryItem["category"];
+
+const GALLERY_CATEGORIES: Category[] = [
   "All",
   "Turf 1",
   "Turf 2",
   "Cricket Matches",
-  "Cafe",
   "Events",
   "Customer Moments",
 ];
 
-export function CafeAndGallerySection() {
-  const featuredCafe = CAFE_ITEMS.filter((item) => item.isAvailable);
-  const [activeCategory, setActiveCategory] = useState<
-    "All" | GalleryItem["category"]
-  >("All");
+export function GallerySection() {
+  const [activeCategory, setActiveCategory] = useState<Category>("All");
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
   const visibleGallery =
@@ -56,93 +53,6 @@ export function CafeAndGallerySection() {
 
   return (
     <>
-      {/* COURTSIDE CAFE PREVIEW — Warm Cream Editorial Menu */}
-      <section
-        id="cafe"
-        className="bg-[#F5F3ED] py-20 text-[#080808] sm:py-28 lg:py-32"
-      >
-        <div className="mx-auto max-w-[1440px] px-5 sm:px-8 lg:px-12">
-          <div className="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:gap-14">
-            {/* Left Cafe Photography */}
-            <div className="lg:col-span-6">
-              <EditorialReveal>
-                <p className="text-xs font-semibold uppercase tracking-[0.24em] text-[#FF5A0A]">
-                  COURTSIDE CAFE
-                </p>
-                <h2 className="mt-3 font-display text-4xl leading-[0.95] font-bold uppercase tracking-[-0.015em] sm:text-5xl lg:text-6xl">
-                  REFUEL AFTER THE FINAL OVER.
-                </h2>
-              </EditorialReveal>
-
-              <ImageReveal className="relative mt-8 aspect-[4/3] w-full bg-[#111111]">
-                <Image
-                  src="/images/cafe-beverages.jpg"
-                  alt="Chilled mint lime cooler, cold brew coffee, loaded nachos, and sliders at Nexgen Cafe"
-                  fill
-                  sizes="(max-width: 1024px) 100vw, 50vw"
-                  className="object-cover"
-                />
-              </ImageReveal>
-            </div>
-
-            {/* Right Clean Menu Ledger */}
-            <div className="flex flex-col justify-between lg:col-span-6">
-              <EditorialReveal delay={0.08}>
-                <div className="flex items-center justify-between border-b border-[#080808]/15 pb-4">
-                  <span className="text-xs font-bold uppercase tracking-[0.18em] text-[#080808]/60">
-                    Featured Beverages, Snacks &amp; Combos
-                  </span>
-                  <span className="text-[11px] uppercase tracking-[0.14em] text-[#080808]/50">
-                    Placeholder Menu (Editable)
-                  </span>
-                </div>
-
-                <ul className="divide-y divide-[#080808]/12">
-                  {featuredCafe.map((item) => (
-                    <li
-                      key={item.id}
-                      className="flex items-start justify-between gap-6 py-5"
-                    >
-                      <div>
-                        <div className="flex items-center gap-2.5">
-                          <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#FF5A0A]">
-                            {item.category}
-                          </span>
-                        </div>
-                        <h3 className="mt-1 font-display text-2xl font-bold uppercase tracking-wide text-[#080808]">
-                          {item.name}
-                        </h3>
-                        <p className="mt-1 text-sm text-[#080808]/70">
-                          {item.description}
-                        </p>
-                      </div>
-                      <span className="shrink-0 font-display text-2xl font-bold text-[#080808] tabular-nums">
-                        ₹{item.price}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </EditorialReveal>
-
-              <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-[#080808]/15 pt-6">
-                <p className="text-xs text-[#080808]/60">
-                  Full digital menu categories (Food, Snacks, Beverages, Combos
-                  &amp; Specials) managed in /admin.
-                </p>
-                <Link
-                  href="#contact"
-                  className="inline-flex items-center gap-2 bg-[#080808] px-6 py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors hover:bg-[#FF5A0A]"
-                >
-                  <span>Visit Cafe &amp; Lounge</span>
-                  <ArrowUpRight className="h-4 w-4" />
-                </Link>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* EDITORIAL GALLERY WITH LIGHTBOX — Deep Black */}
       <section id="gallery" className="bg-[#080808] py-20 text-white sm:py-28">
         <div className="mx-auto max-w-[1440px] px-5 sm:px-8 lg:px-12">
           <EditorialReveal className="flex flex-col gap-6 border-b border-white/15 pb-8 lg:flex-row lg:items-end lg:justify-between">
@@ -185,8 +95,8 @@ export function CafeAndGallerySection() {
               <p className="text-sm text-white/70">
                 No photographs have been uploaded to{" "}
                 <strong className="text-white">{activeCategory}</strong> yet.
-                Upload authentic venue and match photography anytime from the
-                admin gallery manager.
+                Upload authentic venue and match photography from the admin
+                gallery manager.
               </p>
             </div>
           ) : (

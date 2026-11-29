@@ -32,7 +32,7 @@ export function AboutSection() {
           </div>
         </EditorialReveal>
 
-        {/* Bottom Asymmetrical Split: Dual Experience + Stumps Still Life */}
+        {/* Bottom Split: Cricket Story + Stumps Still Life */}
         <div className="mt-12 grid grid-cols-1 gap-12 lg:grid-cols-12 lg:gap-12">
           <div className="lg:col-span-6">
             <ImageReveal className="relative aspect-[4/3] w-full bg-[#111111]">
@@ -48,23 +48,13 @@ export function AboutSection() {
 
           <div className="flex flex-col justify-between lg:col-span-6">
             <EditorialReveal delay={0.1} className="space-y-8">
-              <div className="grid grid-cols-1 gap-8 sm:grid-cols-2">
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-[0.18em] text-[#080808]">
-                    The Cricket Experience
-                  </h3>
-                  <p className="mt-3 text-sm leading-relaxed text-[#080808]/75">
-                    {about.cricketStory}
-                  </p>
-                </div>
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-[0.18em] text-[#080808]">
-                    The Cafe Experience
-                  </h3>
-                  <p className="mt-3 text-sm leading-relaxed text-[#080808]/75">
-                    {about.cafeStory}
-                  </p>
-                </div>
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-[0.18em] text-[#080808]">
+                  The Cricket Experience
+                </h3>
+                <p className="mt-3 text-sm leading-relaxed text-[#080808]/75">
+                  {about.cricketStory}
+                </p>
               </div>
 
               <div className="border-t border-[#080808]/15 pt-7">
@@ -89,7 +79,7 @@ export function AboutSection() {
 
             <div className="mt-8 pt-2">
               <Link
-                href="#quick-book"
+                href="/booking"
                 className="inline-flex items-center gap-2 border-b-2 border-[#080808] pb-1.5 text-xs font-bold uppercase tracking-[0.18em] text-[#080808] transition-colors hover:border-[#FF5A0A] hover:text-[#FF5A0A]"
               >
                 <span>Reserve Your Match Slot</span>

@@ -123,7 +123,7 @@ export function TestimonialsAndFooterSection() {
             </div>
             <div className="flex flex-wrap gap-3 lg:col-span-4 lg:justify-end">
               <Link
-                href="#quick-book"
+                href="/booking"
                 className="inline-flex items-center gap-2 bg-[#FF5A0A] px-7 py-4 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors hover:bg-[#E04A00]"
               >
                 <span>Book a Turf</span>
@@ -144,10 +144,10 @@ export function TestimonialsAndFooterSection() {
           {/* Middle Info Columns */}
           <div className="grid grid-cols-1 gap-10 py-14 sm:grid-cols-2 lg:grid-cols-12">
             <div className="lg:col-span-4">
-              <NexgenLogo variant="dark" size="lg" href="#top" />
+              <NexgenLogo variant="dark" size="lg" href="/" />
               <p className="mt-5 max-w-xs text-sm leading-relaxed text-white/65">
                 {BUSINESS_CONTACT.brandName} — Two independent indoor cricket
-                turfs paired with a courtside cafe lounge.
+                turfs for competitive and casual box cricket.
               </p>
               {BUSINESS_CONTACT.isPlaceholderContact && (
                 <p className="mt-4 inline-block border border-white/15 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-white/55">
@@ -245,37 +245,27 @@ export function TestimonialsAndFooterSection() {
               </h3>
               <ul className="mt-4 space-y-2.5 text-xs font-medium uppercase tracking-[0.16em] text-white/75">
                 <li>
-                  <Link href="#top" className="hover:text-white">
+                  <Link href="/" className="hover:text-white">
                     Home
                   </Link>
                 </li>
                 <li>
-                  <Link href="#quick-book" className="hover:text-white">
+                  <Link href="/booking" className="hover:text-white">
                     Book a Turf
                   </Link>
                 </li>
                 <li>
-                  <Link href="#turfs" className="hover:text-white">
+                  <Link href="/#turfs" className="hover:text-white">
                     Turfs &amp; Pricing
                   </Link>
                 </li>
                 <li>
-                  <Link href="#offers" className="hover:text-white">
-                    Offers
-                  </Link>
-                </li>
-                <li>
-                  <Link href="#cafe" className="hover:text-white">
-                    Cafe
-                  </Link>
-                </li>
-                <li>
-                  <Link href="#gallery" className="hover:text-white">
+                  <Link href="/#gallery" className="hover:text-white">
                     Gallery
                   </Link>
                 </li>
                 <li>
-                  <Link href="#about" className="hover:text-white">
+                  <Link href="/#about" className="hover:text-white">
                     About Us
                   </Link>
                 </li>

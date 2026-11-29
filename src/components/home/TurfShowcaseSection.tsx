@@ -5,22 +5,11 @@ import Link from "next/link";
 import { ArrowUpRight, MessageCircle } from "lucide-react";
 import { TURFS } from "@/lib/config/site-data";
 import { buildWhatsAppBookingUrl } from "@/lib/whatsapp/links";
-import { TurfId } from "@/types/domain";
 import { EditorialReveal, ImageReveal } from "@/components/motion/MotionPrimitives";
 
-interface TurfShowcaseSectionProps {
-  onSelectTurfForBooking?: (turfId: TurfId) => void;
-}
-
-export function TurfShowcaseSection({
-  onSelectTurfForBooking,
-}: TurfShowcaseSectionProps) {
+export function TurfShowcaseSection() {
   const turf1 = TURFS[0];
   const turf2 = TURFS[1];
-
-  const handleBookClick = (turfId: TurfId) => {
-    onSelectTurfForBooking?.(turfId);
-  };
 
   return (
     <section id="turfs" className="bg-[#080808] text-white">
@@ -137,8 +126,7 @@ export function TurfShowcaseSection({
 
                 <div className="mt-7 flex flex-wrap items-center gap-3">
                   <Link
-                    href="#quick-book"
-                    onClick={() => handleBookClick(turf1.id)}
+                    href="/booking"
                     className="inline-flex items-center gap-2 bg-[#FF5A0A] px-6 py-3.5 text-xs font-semibold uppercase tracking-[0.16em] text-white transition-colors hover:bg-[#E04A00]"
                   >
                     <span>Book Turf 01</span>
@@ -264,8 +252,7 @@ export function TurfShowcaseSection({
 
                 <div className="mt-7 flex flex-wrap items-center gap-3">
                   <Link
-                    href="#quick-book"
-                    onClick={() => handleBookClick(turf2.id)}
+                    href="/booking"
                     className="inline-flex items-center gap-2 bg-[#FF5A0A] px-6 py-3.5 text-xs font-semibold uppercase tracking-[0.16em] text-white transition-colors hover:bg-[#E04A00]"
                   >
                     <span>Book Turf 02</span>

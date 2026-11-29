@@ -1,6 +1,5 @@
 import {
   BusinessContactConfig,
-  CafeMenuItem,
   FacilityItem,
   GalleryItem,
   OfferItem,
@@ -10,17 +9,16 @@ import {
 } from "@/types/domain";
 
 /**
- * Modular Frontend Data Layer (Phase 1)
+ * Modular Frontend Data Layer
  * ---------------------------------------------------------------------------
- * All values below act as single-source frontend defaults until Phase 2
- * connects PostgreSQL / Supabase and the /admin CMS editor.
- * Placeholder contact details & pricing are explicitly flagged so the owner
- * can update them in /admin without touching component code.
+ * All values below are single-source frontend defaults until Phase 2 connects
+ * PostgreSQL / Supabase and the /admin CMS editor.
+ * Placeholder contact details & pricing are explicitly flagged.
  */
 
 export const BUSINESS_CONTACT: BusinessContactConfig = {
-  brandName: "NEXGEN BOX CRICKET & CAFE",
-  tagline: "Indoor Box Cricket Arena & Lounge",
+  brandName: "NEXGEN BOX CRICKET",
+  tagline: "Indoor Box Cricket Arena",
   isPlaceholderContact: true,
   addressLine1: "Nexgen Sports Arena (Placeholder Street Address — Edit in Admin)",
   addressLine2: "Near Main Sports Complex",
@@ -43,11 +41,11 @@ export const BUSINESS_CONTACT: BusinessContactConfig = {
 
 export const SITE_CONTENT: SiteContentConfig = {
   hero: {
-    eyebrow: "TWO INDEPENDENT INDOOR TURFS • CAFE LOUNGE",
+    eyebrow: "TWO INDEPENDENT INDOOR TURFS",
     headlineLine1: "PLAY YOUR GAME.",
     headlineLine2: "OWN YOUR MOMENT.",
     supportingText:
-      "Step onto the turf. Bring your team. Experience cricket like never before at Nexgen Box Cricket & Cafe.",
+      "Step onto the turf. Bring your team. Experience cricket like never before at Nexgen Box Cricket.",
     primaryCta: "BOOK YOUR TURF",
     secondaryCta: "EXPLORE NEXGEN",
     backgroundImage: "/images/hero-arena.jpg",
@@ -58,7 +56,7 @@ export const SITE_CONTENT: SiteContentConfig = {
     eyebrow: "THE ARENA STANDARD",
     primaryHeadline: "THIS IS MORE THAN A GAME.",
     supportingHeadline: "THIS IS WHERE THE GAME BEGINS.",
-    body: "Built for crisp bounce, zero glare under stadium LEDs, and high-intensity evening overs with your squad — paired with a dedicated courtside cafe.",
+    body: "Built for crisp bounce, zero glare under stadium LEDs, and high-intensity evening overs with your squad. Two independent turfs. One arena.",
     image: "/images/editorial-batsman.jpg",
     imageAlt:
       "Cricketer holding a wooden cricket bat under dramatic overhead spotlighting",
@@ -66,15 +64,13 @@ export const SITE_CONTENT: SiteContentConfig = {
   about: {
     eyebrow: "ABOUT NEXGEN",
     headline: "BUILT FOR CRICKET. DESIGNED FOR THE SQUAD.",
-    lead: "Nexgen Box Cricket & Cafe brings together two independently bookable indoor turfs and a courtside cafe under one roof.",
+    lead: "Nexgen Box Cricket brings together two independently bookable indoor cricket turfs under one purpose-built arena.",
     cricketStory:
       "Whether it is an after-work 6-over clash, weekend squad practice, or a late-night knockout session, both Turf 01 and Turf 02 feature weather-proof indoor enclosures, high-visibility floodlights, and consistent synthetic turf.",
-    cafeStory:
-      "Steps away from the boundary net, our cafe serves chilled coolers, cold brew, toasted sandwiches, and post-match platters so teams can refuel without leaving the arena.",
     whyVisitPoints: [
       "Two separate indoor cricket turfs with independent live schedules",
       "Consistent overhead LED lighting for day and late-night play",
-      "Courtside cafe seating for players, friends, and spectators",
+      "Team seating for players and spectators at the boundary",
       "Direct WhatsApp slot booking & fast team check-ins",
     ],
     image: "/images/stumps-detail.jpg",
@@ -139,7 +135,7 @@ export const TURFS: TurfSpec[] = [
       "Anti-Glare Floodlighting",
       "Independent Match Schedule",
       "Bats, Balls & Stumps Included",
-      "Direct Cafe Access",
+      "Team Benches & Seating",
     ],
     allowedDurationsMinutes: [60, 90, 120],
     nextAvailableHint: "Open today • 06:00 AM – 12:00 AM",
@@ -166,12 +162,6 @@ export const FACILITIES: FacilityItem[] = [
     confirmedByOwner: true,
   },
   {
-    id: "fac-cafe",
-    title: "Courtside Cafe Lounge",
-    detail: "Fresh beverages, cold coffee, and quick hot bites beside the nets.",
-    confirmedByOwner: true,
-  },
-  {
     id: "fac-seating",
     title: "Team & Spectator Seating",
     detail: "Comfortable dugout benches and viewing space for waiting squads.",
@@ -181,6 +171,12 @@ export const FACILITIES: FacilityItem[] = [
     id: "fac-parking",
     title: "Convenient Parking & Access",
     detail: "Easy two-wheeler and car parking access right outside the venue.",
+    confirmedByOwner: true,
+  },
+  {
+    id: "fac-whatsapp",
+    title: "Direct WhatsApp Booking",
+    detail: "Instant slot request via WhatsApp with prefilled turf, date, and time details.",
     confirmedByOwner: true,
   },
 ];
@@ -196,74 +192,21 @@ export const OFFERS: OfferItem[] = [
     applicableTurf: "Both Turfs",
     couponCode: "NEXGEN20",
     validUntil: "Editable in Admin",
-    terms: "Valid Monday to Friday on off-peak daytime hours. Placeholder offer.",
+    terms: "Valid Monday to Friday on off-peak daytime hours. Placeholder offer — update from /admin.",
     isActive: true,
   },
   {
-    id: "off-combo",
-    title: "2-Hour Squad Match + Cafe Refreshers",
+    id: "off-squad",
+    title: "2-Hour Squad Match Special",
     badge: "GROUP BOOKING",
     description:
-      "Book a 2-hour continuous evening session on either turf and unlock group beverage combos.",
+      "Book a 2-hour continuous evening session on either turf at a reduced group rate.",
     discountLabel: "₹300 OFF",
     applicableTurf: "Both Turfs",
     couponCode: "SQUAD2HR",
     validUntil: "Editable in Admin",
-    terms: "Applicable on 120-minute single-slot bookings. Placeholder offer.",
+    terms: "Applicable on 120-minute single-slot bookings. Placeholder offer — update from /admin.",
     isActive: true,
-  },
-];
-
-export const CAFE_ITEMS: CafeMenuItem[] = [
-  {
-    id: "cafe-1",
-    name: "Fresh Mint Lime Cooler",
-    category: "Beverages",
-    description: "Crushed ice, fresh garden mint, lime zest, and sparkling fizz.",
-    price: 110,
-    image: "/images/cafe-beverages.jpg",
-    isFeatured: true,
-    isAvailable: true,
-  },
-  {
-    id: "cafe-2",
-    name: "Iced House Cold Brew",
-    category: "Beverages",
-    description: "Slow-steeped dark roast coffee served chilled over clear ice.",
-    price: 140,
-    image: "/images/cafe-beverages.jpg",
-    isFeatured: true,
-    isAvailable: true,
-  },
-  {
-    id: "cafe-3",
-    name: "Loaded Peri-Peri Nachos",
-    category: "Snacks",
-    description: "Crisp corn tortillas topped with warm cheese sauce, salsa, and jalapenos.",
-    price: 180,
-    image: "/images/cafe-beverages.jpg",
-    isFeatured: true,
-    isAvailable: true,
-  },
-  {
-    id: "cafe-4",
-    name: "Twin Classic Sliders",
-    category: "Food",
-    description: "Toasted brioche buns stacked with grilled patties and house herb sauce.",
-    price: 220,
-    image: "/images/cafe-beverages.jpg",
-    isFeatured: true,
-    isAvailable: true,
-  },
-  {
-    id: "cafe-5",
-    name: "Post-Match Squad Combo",
-    category: "Combos",
-    description: "Loaded nachos paired with four chilled coolers for the dugout.",
-    price: 540,
-    image: "/images/cafe-beverages.jpg",
-    isFeatured: false,
-    isAvailable: true,
   },
 ];
 
@@ -310,10 +253,10 @@ export const GALLERY_ITEMS: GalleryItem[] = [
   },
   {
     id: "gal-6",
-    title: "Post-Innings Cafe Counter",
-    category: "Cafe",
-    image: "/images/cafe-beverages.jpg",
-    alt: "Fresh lime mint cooler, cold brew, nachos, and sliders at Nexgen Cafe",
+    title: "Night Session — Arena View",
+    category: "Events",
+    image: "/images/hero-arena.jpg",
+    alt: "Full arena view during an evening cricket session under floodlights",
     aspect: "wide",
   },
 ];

@@ -77,17 +77,6 @@ export interface OfferItem {
   isActive: boolean;
 }
 
-export interface CafeMenuItem {
-  id: string;
-  name: string;
-  category: "Food" | "Snacks" | "Beverages" | "Combos" | "Special Items";
-  description: string;
-  price: number;
-  image: string;
-  isFeatured: boolean;
-  isAvailable: boolean;
-}
-
 export interface GalleryItem {
   id: string;
   title: string;
@@ -96,7 +85,6 @@ export interface GalleryItem {
     | "Turf 2"
     | "Cricket Matches"
     | "Events"
-    | "Cafe"
     | "Customer Moments";
   image: string;
   alt: string;
@@ -135,7 +123,6 @@ export interface SiteContentConfig {
     headline: string;
     lead: string;
     cricketStory: string;
-    cafeStory: string;
     whyVisitPoints: string[];
     image: string;
     imageAlt: string;

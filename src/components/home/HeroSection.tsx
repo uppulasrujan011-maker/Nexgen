@@ -24,7 +24,6 @@ export function HeroSection() {
           sizes="100vw"
           className="object-cover object-center"
         />
-        {/* Intentional directional scrim: darkens lower-left for headline legibility while keeping floodlights dramatic */}
         <div
           className="absolute inset-0 bg-gradient-to-t from-[#080808] via-[#080808]/55 to-[#080808]/45"
           aria-hidden="true"
@@ -61,14 +60,14 @@ export function HeroSection() {
 
           <div className="mt-9 flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
             <Link
-              href="#quick-book"
+              href="/booking"
               className="inline-flex items-center justify-center gap-2.5 bg-[#FF5A0A] px-7 py-4 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors hover:bg-[#E04A00] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             >
               <span>{hero.primaryCta}</span>
               <ArrowUpRight className="h-4 w-4" />
             </Link>
             <Link
-              href="#editorial"
+              href="/#editorial"
               className="inline-flex items-center justify-center border border-white/35 bg-[#080808]/40 px-7 py-4 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors hover:border-white hover:bg-white hover:text-[#080808]"
             >
               {hero.secondaryCta}

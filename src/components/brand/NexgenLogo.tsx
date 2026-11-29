@@ -61,7 +61,7 @@ export function NexgenLogo({
             isDarkSurface ? "text-white/70" : "text-[#080808]/65"
           }`}
         >
-          BOX CRICKET &amp; CAFE
+          BOX CRICKET
         </span>
       </span>
     </span>

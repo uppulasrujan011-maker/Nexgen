@@ -57,14 +57,14 @@ export function EditorialIntroSection() {
 
               <div className="mt-10 flex flex-wrap items-center gap-8 border-t border-white/10 pt-8">
                 <Link
-                  href="#turfs"
+                  href="/#turfs"
                   className="group inline-flex items-center gap-3 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors hover:text-[#FF5A0A]"
                 >
                   <span>Explore Turf 01 &amp; Turf 02</span>
                   <ArrowRight className="h-4 w-4 text-[#FF5A0A] transition-transform group-hover:translate-x-1" />
                 </Link>
                 <Link
-                  href="#quick-book"
+                  href="/booking"
                   className="text-xs font-semibold uppercase tracking-[0.18em] text-white/60 underline underline-offset-8 decoration-[#FF5A0A]/60 transition-colors hover:text-white"
                 >
                   Check Live Slot Window

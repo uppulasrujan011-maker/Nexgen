@@ -21,7 +21,7 @@ export function buildWhatsAppBookingUrl(
 
   if (!details || (!details.turfName && !details.date && !details.timeSlot)) {
     const generalMsg = [
-      "Hi Nexgen Box Cricket & Cafe!",
+      "Hi Nexgen Box Cricket!",
       "I would like to check turf availability and book a slot.",
       "Turf Preference: Turf 01 / Turf 02",
       "Preferred Date & Time:",
@@ -30,7 +30,7 @@ export function buildWhatsAppBookingUrl(
   }
 
   const lines = [
-    "Hi Nexgen Box Cricket & Cafe!",
+    "Hi Nexgen Box Cricket!",
     "I would like to request a turf booking:",
     details.turfName ? `• Turf: ${details.turfName}` : null,
     details.date ? `• Date: ${details.date}` : null,
@@ -49,7 +49,7 @@ export function buildWhatsAppBookingUrl(
 export function buildWhatsAppOfferUrl(offerTitle: string, couponCode?: string) {
   const number = BUSINESS_CONTACT.whatsappNumber.replace(/\D/g, "");
   const message = [
-    "Hi Nexgen Box Cricket & Cafe!",
+    "Hi Nexgen Box Cricket!",
     `I would like to book a turf slot using the offer: ${offerTitle}`,
     couponCode ? `Code: ${couponCode}` : null,
     "Preferred Turf (Turf 01 / Turf 02):",

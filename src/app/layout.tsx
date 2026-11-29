@@ -19,13 +19,13 @@ const plusJakartaSans = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  title: `${BUSINESS_CONTACT.brandName} | Indoor Box Cricket Turfs & Cafe`,
+  title: `${BUSINESS_CONTACT.brandName} | Indoor Box Cricket Turfs`,
   description:
-    "Play under stadium floodlights at Nexgen Box Cricket & Cafe. Book Turf 01 or Turf 02, explore hourly rates, active offers, and refuel at our courtside cafe.",
+    "Play under stadium floodlights at Nexgen Box Cricket. Book Turf 01 or Turf 02, explore hourly rates, and check active offers.",
   openGraph: {
     title: `${BUSINESS_CONTACT.brandName} | Play Your Game. Own Your Moment.`,
     description:
-      "Two independent indoor box cricket turfs with stadium floodlights and a courtside cafe lounge.",
+      "Two independent indoor box cricket turfs with stadium floodlights.",
     type: "website",
     images: ["/images/hero-arena.jpg"],
   },
