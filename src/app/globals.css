@@ -1,33 +1,52 @@
 @import "tailwindcss";
 
 :root {
-  --nexgen-orange: #ff5a0a;
-  --nexgen-orange-hover: #e04a00;
-  --nexgen-black: #080808;
-  --nexgen-charcoal: #111111;
-  --nexgen-cream: #f5f3ed;
-  --nexgen-cream-elevated: #faf8f4;
-  --nexgen-white: #ffffff;
-  --nexgen-grey: #888888;
+  /* Smashbox Reference Inspired Sports Arena Palette */
+  --bg-primary: #071321;
+  --bg-secondary: #0D1B2A;
+  --bg-surface: #102235;
+  --bg-surface-elevated: #162B42;
+
+  --accent-lime: #B7F52A;
+  --accent-lime-hover: #A4DF1E;
+  --accent-lime-muted: rgba(183, 245, 42, 0.15);
+  
+  --text-primary: #F3F5F2;
+  --text-secondary: #A7B1BC;
+  --text-muted: #6B7C8F;
+
+  --border-subtle: rgba(255, 255, 255, 0.12);
+  --border-highlight: rgba(183, 245, 42, 0.35);
+
+  --brand-orange: #FF5A0A;
 }
 
 @theme inline {
-  --color-nexgen-orange: var(--nexgen-orange);
-  --color-nexgen-orange-hover: var(--nexgen-orange-hover);
-  --color-nexgen-black: var(--nexgen-black);
-  --color-nexgen-charcoal: var(--nexgen-charcoal);
-  --color-nexgen-cream: var(--nexgen-cream);
-  --color-nexgen-cream-elevated: var(--nexgen-cream-elevated);
-  --color-nexgen-white: var(--nexgen-white);
-  --color-nexgen-grey: var(--nexgen-grey);
-  --font-display: var(--font-oswald), ui-sans-serif, system-ui, sans-serif;
-  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --color-bg-primary: var(--bg-primary);
+  --color-bg-secondary: var(--bg-secondary);
+  --color-bg-surface: var(--bg-surface);
+  --color-bg-surface-elevated: var(--bg-surface-elevated);
+
+  --color-lime: var(--accent-lime);
+  --color-lime-hover: var(--accent-lime-hover);
+  --color-lime-muted: var(--accent-lime-muted);
+
+  --color-text-main: var(--text-primary);
+  --color-text-sub: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+
+  --color-border-subtle: var(--border-subtle);
+  --color-border-highlight: var(--border-highlight);
+  --color-brand-orange: var(--brand-orange);
+
+  --font-display: var(--font-barlow), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 }
 
 html {
   scroll-behavior: smooth;
-  background-color: var(--nexgen-black);
-  color: var(--nexgen-white);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -38,20 +57,27 @@ html {
 
 body {
   font-family: var(--font-sans);
-  background-color: var(--nexgen-black);
-  color: var(--nexgen-white);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
   overflow-x: hidden;
 }
 
 ::selection {
-  background-color: var(--nexgen-orange);
-  color: var(--nexgen-white);
+  background-color: var(--accent-lime);
+  color: #071321;
 }
 
-.font-display {
-  font-family: var(--font-display);
+/* Scrollbar polish */
+::-webkit-scrollbar {
+  width: 8px;
 }
-
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+::-webkit-scrollbar-track {
+  background: #071321;
+}
+::-webkit-scrollbar-thumb {
+  background: #162B42;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #B7F52A;
 }

@@ -2,291 +2,198 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowUpRight, MessageCircle } from "lucide-react";
+import { ArrowRight, Check } from "lucide-react";
 import { TURFS } from "@/lib/config/site-data";
-import { buildWhatsAppBookingUrl } from "@/lib/whatsapp/links";
-import { EditorialReveal, ImageReveal } from "@/components/motion/MotionPrimitives";
+import { EditorialReveal } from "@/components/motion/MotionPrimitives";
 
 export function TurfShowcaseSection() {
-  const turf1 = TURFS[0];
-  const turf2 = TURFS[1];
+  const turf1 = TURFS[0]; // Small Turf
+  const turf2 = TURFS[1]; // Big Turf
 
   return (
-    <section id="turfs" className="bg-[#080808] text-white">
-      {/* TURF 01 — Charcoal Surface, Left Architectural Photography */}
-      <div className="bg-[#111111] py-20 sm:py-28">
-        <div className="mx-auto max-w-[1440px] px-5 sm:px-8 lg:px-12">
-          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-14">
-            <div className="lg:col-span-7">
-              <ImageReveal className="relative aspect-[16/11] w-full border border-white/10 bg-[#080808]">
+    <section id="turfs" className="bg-[#071321] py-20 sm:py-28 border-t border-white/10">
+      <div className="mx-auto max-w-[1440px] px-5 sm:px-8 lg:px-12">
+        {/* Section Header */}
+        <div className="text-center max-w-2xl mx-auto">
+          <p className="text-xs font-bold uppercase tracking-widest text-[#B7F52A]">
+            OUR TURFS
+          </p>
+          <h2 className="mt-2 font-display text-4xl sm:text-5xl lg:text-6xl font-extrabold uppercase tracking-tight text-[#F3F5F2]">
+            TWO TURFS. ENDLESS POSSIBILITIES.
+          </h2>
+          <p className="mt-3 text-sm sm:text-base text-[#A7B1BC]">
+            Choose the perfect turf for your game. Whether it&apos;s a casual match or a competitive tournament, we&apos;ve got you covered.
+          </p>
+        </div>
+
+        {/* Side by Side Grid (as depicted in reference) */}
+        <div className="mt-14 grid grid-cols-1 gap-8 lg:grid-cols-2">
+          {/* Turf 01 — Small Turf */}
+          <EditorialReveal className="flex flex-col justify-between rounded-xl border border-white/15 bg-[#0D1B2A] p-6 sm:p-8 transition-all hover:border-white/30">
+            <div>
+              {/* Image */}
+              <div className="relative aspect-[16/10] w-full overflow-hidden rounded-lg bg-[#102235]">
                 <Image
                   src={turf1.image}
                   alt={turf1.imageAlt}
                   fill
-                  sizes="(max-width: 1024px) 100vw, 58vw"
-                  className="object-cover"
+                  sizes="(max-width: 1024px) 100vw, 48vw"
+                  className="object-cover transition-transform duration-500 hover:scale-105"
                 />
-                <div className="absolute left-4 top-4 bg-[#080808]/90 px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.2em] text-white border border-white/15">
+                <div className="absolute top-3 left-3 rounded-md bg-[#071321]/80 backdrop-blur-sm px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#B7F52A] border border-[#B7F52A]/30">
                   {turf1.code}
                 </div>
-              </ImageReveal>
-            </div>
+              </div>
 
-            <div className="lg:col-span-5">
-              <EditorialReveal>
-                <div className="flex items-center justify-between border-b border-white/10 pb-4">
-                  <span className="text-xs font-semibold uppercase tracking-[0.22em] text-[#FF5A0A]">
-                    {turf1.code} • INDEPENDENT SCHEDULE
-                  </span>
-                  <span className="text-[11px] uppercase tracking-[0.14em] text-emerald-400">
-                    {turf1.isMaintenanceMode ? "Maintenance" : "Active"}
-                  </span>
-                </div>
-
-                <h2 className="mt-5 font-display text-4xl leading-[0.95] font-bold uppercase tracking-[-0.015em] text-white sm:text-5xl">
-                  {turf1.editorialTitle}
-                </h2>
-                <p className="mt-2 text-xs font-semibold uppercase tracking-[0.18em] text-white/55">
+              {/* Title & Description */}
+              <div className="mt-6">
+                <h3 className="font-display text-3xl font-extrabold uppercase text-[#F3F5F2]">
                   {turf1.name}
-                </p>
-
-                <p className="mt-5 text-sm leading-relaxed text-white/75 sm:text-base">
+                </h3>
+                <p className="mt-2 text-sm text-[#A7B1BC]">
                   {turf1.description}
                 </p>
+              </div>
 
-                {/* Facilities & Capacity */}
-                <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-2 border-y border-white/10 py-5 text-xs">
-                  <div>
-                    <span className="block uppercase tracking-[0.14em] text-[#888888]">
-                      Format / Capacity
-                    </span>
-                    <span className="mt-1 block font-medium text-white">
-                      {turf1.capacityLabel}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block uppercase tracking-[0.14em] text-[#888888]">
-                      Availability
-                    </span>
-                    <span className="mt-1 block font-medium text-white">
-                      {turf1.nextAvailableHint}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Confirmed Turf Facilities */}
-                <div className="mt-5 flex flex-wrap gap-2">
-                  {turf1.facilities.map((item) => (
-                    <span
-                      key={item}
-                      className="border border-white/15 px-3 py-1.5 text-[11px] uppercase tracking-[0.12em] text-white/80"
-                    >
-                      {item}
-                    </span>
-                  ))}
-                </div>
-
-                {/* Hourly Pricing Table (Placeholder editable in /admin) */}
-                <div className="mt-7 bg-[#080808] p-5 border border-white/10">
-                  <div className="flex items-center justify-between text-[11px] uppercase tracking-[0.16em] text-[#888888]">
-                    <span>Hourly Pricing</span>
-                    <span>
-                      {turf1.hourlyRates.isPlaceholderPricing
-                        ? "Placeholder Rates (Editable)"
-                        : "Live Rates"}
-                    </span>
-                  </div>
-                  <div className="mt-4 grid grid-cols-3 gap-3 tabular-nums">
-                    <div>
-                      <span className="block text-[11px] text-white/55">
-                        Weekday Day
-                      </span>
-                      <span className="mt-1 block font-display text-2xl font-bold text-white">
-                        ₹{turf1.hourlyRates.weekdayOffPeak}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-white/55">
-                        Weekday Peak
-                      </span>
-                      <span className="mt-1 block font-display text-2xl font-bold text-[#FF5A0A]">
-                        ₹{turf1.hourlyRates.weekdayPeak}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-white/55">
-                        Weekend
-                      </span>
-                      <span className="mt-1 block font-display text-2xl font-bold text-white">
-                        ₹{turf1.hourlyRates.weekend}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-7 flex flex-wrap items-center gap-3">
-                  <Link
-                    href="/booking"
-                    className="inline-flex items-center gap-2 bg-[#FF5A0A] px-6 py-3.5 text-xs font-semibold uppercase tracking-[0.16em] text-white transition-colors hover:bg-[#E04A00]"
-                  >
-                    <span>Book Turf 01</span>
-                    <ArrowUpRight className="h-4 w-4" />
-                  </Link>
-                  <a
-                    href={buildWhatsAppBookingUrl({ turfName: turf1.name })}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 border border-white/20 px-5 py-3.5 text-xs font-semibold uppercase tracking-[0.14em] text-white transition-colors hover:border-white"
-                  >
-                    <MessageCircle className="h-4 w-4 text-[#FF5A0A]" />
-                    <span>WhatsApp</span>
-                  </a>
-                </div>
-              </EditorialReveal>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* TURF 02 — Deep Black Surface, Reversed Bowler's-Eye Composition */}
-      <div className="bg-[#080808] py-20 sm:py-28 border-t border-white/10">
-        <div className="mx-auto max-w-[1440px] px-5 sm:px-8 lg:px-12">
-          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-14">
-            {/* Left Copy Column */}
-            <div className="order-2 lg:order-1 lg:col-span-5">
-              <EditorialReveal>
-                <div className="flex items-baseline justify-between border-b border-white/10 pb-4">
-                  <span className="text-xs font-semibold uppercase tracking-[0.22em] text-[#FF5A0A]">
-                    {turf2.code} • INDEPENDENT SCHEDULE
-                  </span>
-                  <span className="font-display text-3xl font-bold text-white/15">
-                    02
+              {/* Capacity & Dimensions */}
+              <div className="mt-5 grid grid-cols-2 gap-4 rounded-lg bg-[#102235] p-4 text-xs">
+                <div>
+                  <span className="text-[#A7B1BC] block">Capacity</span>
+                  <span className="font-bold text-[#F3F5F2] mt-0.5 block">
+                    {turf1.capacityLabel}
                   </span>
                 </div>
-
-                <h2 className="mt-5 font-display text-4xl leading-[0.95] font-bold uppercase tracking-[-0.015em] text-white sm:text-5xl">
-                  {turf2.editorialTitle}
-                </h2>
-                <p className="mt-2 text-xs font-semibold uppercase tracking-[0.18em] text-white/55">
-                  {turf2.name}
-                </p>
-
-                <p className="mt-5 text-sm leading-relaxed text-white/75 sm:text-base">
-                  {turf2.description}
-                </p>
-
-                <div className="mt-6 space-y-3 border-y border-white/10 py-5 text-xs">
-                  <div className="flex items-center justify-between gap-4">
-                    <span className="uppercase tracking-[0.14em] text-[#888888]">
-                      Format / Capacity
-                    </span>
-                    <span className="font-medium text-white text-right">
-                      {turf2.capacityLabel}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-4">
-                    <span className="uppercase tracking-[0.14em] text-[#888888]">
-                      Surface
-                    </span>
-                    <span className="font-medium text-white text-right">
-                      {turf2.surfaceType}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-4">
-                    <span className="uppercase tracking-[0.14em] text-[#888888]">
-                      Availability
-                    </span>
-                    <span className="font-medium text-emerald-400 text-right">
-                      {turf2.nextAvailableHint}
-                    </span>
-                  </div>
+                <div>
+                  <span className="text-[#A7B1BC] block">Dimensions</span>
+                  <span className="font-bold text-[#F3F5F2] mt-0.5 block">
+                    {turf1.dimensionsLabel}
+                  </span>
                 </div>
+              </div>
 
-                <div className="mt-5 flex flex-wrap gap-2">
-                  {turf2.facilities.map((item) => (
-                    <span
-                      key={item}
-                      className="border border-white/15 px-3 py-1.5 text-[11px] uppercase tracking-[0.12em] text-white/80"
-                    >
-                      {item}
-                    </span>
+              {/* Price Highlight */}
+              <div className="mt-6 flex items-baseline gap-2">
+                <span className="font-display text-4xl font-extrabold text-[#B7F52A]">
+                  ₹{turf1.hourlyRates.weekdayOffPeak}
+                </span>
+                <span className="text-sm font-medium text-[#A7B1BC]">
+                  / hour (Starts from)
+                </span>
+              </div>
+
+              {/* Amenities */}
+              <div className="mt-5">
+                <span className="text-xs font-bold uppercase tracking-wider text-[#A7B1BC] block mb-2.5">
+                  Amenities
+                </span>
+                <div className="grid grid-cols-2 gap-2 text-xs text-[#F3F5F2]">
+                  {turf1.facilities.map((fac) => (
+                    <div key={fac} className="flex items-center gap-2">
+                      <Check className="h-4 w-4 text-[#B7F52A] shrink-0" />
+                      <span>{fac}</span>
+                    </div>
                   ))}
                 </div>
-
-                <div className="mt-7 bg-[#111111] p-5 border border-white/10">
-                  <div className="flex items-center justify-between text-[11px] uppercase tracking-[0.16em] text-[#888888]">
-                    <span>Hourly Pricing</span>
-                    <span>
-                      {turf2.hourlyRates.isPlaceholderPricing
-                        ? "Placeholder Rates (Editable)"
-                        : "Live Rates"}
-                    </span>
-                  </div>
-                  <div className="mt-4 grid grid-cols-3 gap-3 tabular-nums">
-                    <div>
-                      <span className="block text-[11px] text-white/55">
-                        Weekday Day
-                      </span>
-                      <span className="mt-1 block font-display text-2xl font-bold text-white">
-                        ₹{turf2.hourlyRates.weekdayOffPeak}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-white/55">
-                        Weekday Peak
-                      </span>
-                      <span className="mt-1 block font-display text-2xl font-bold text-[#FF5A0A]">
-                        ₹{turf2.hourlyRates.weekdayPeak}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-white/55">
-                        Weekend
-                      </span>
-                      <span className="mt-1 block font-display text-2xl font-bold text-white">
-                        ₹{turf2.hourlyRates.weekend}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-7 flex flex-wrap items-center gap-3">
-                  <Link
-                    href="/booking"
-                    className="inline-flex items-center gap-2 bg-[#FF5A0A] px-6 py-3.5 text-xs font-semibold uppercase tracking-[0.16em] text-white transition-colors hover:bg-[#E04A00]"
-                  >
-                    <span>Book Turf 02</span>
-                    <ArrowUpRight className="h-4 w-4" />
-                  </Link>
-                  <a
-                    href={buildWhatsAppBookingUrl({ turfName: turf2.name })}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 border border-white/20 px-5 py-3.5 text-xs font-semibold uppercase tracking-[0.14em] text-white transition-colors hover:border-white"
-                  >
-                    <MessageCircle className="h-4 w-4 text-[#FF5A0A]" />
-                    <span>WhatsApp</span>
-                  </a>
-                </div>
-              </EditorialReveal>
+              </div>
             </div>
 
-            {/* Right Image Column */}
-            <div className="order-1 lg:order-2 lg:col-span-7">
-              <ImageReveal className="relative aspect-[4/3] w-full border border-white/10 bg-[#111111]">
+            {/* CTA Button */}
+            <div className="mt-8 pt-6 border-t border-white/10">
+              <Link
+                href="/booking"
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#B7F52A] py-3 text-sm font-bold uppercase tracking-wider text-[#071321] transition-all hover:bg-[#A4DF1E] active:scale-95"
+              >
+                <span>BOOK THIS TURF</span>
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+            </div>
+          </EditorialReveal>
+
+          {/* Turf 02 — Big Turf (Featured / Popular) */}
+          <EditorialReveal className="relative flex flex-col justify-between rounded-xl border-2 border-[#B7F52A] bg-[#0D1B2A] p-6 sm:p-8 shadow-[0_0_30px_rgba(183,245,42,0.15)]">
+            {/* Popular Badge */}
+            <div className="absolute -top-3.5 right-8 rounded-full bg-[#B7F52A] px-4 py-1 text-xs font-extrabold uppercase tracking-wider text-[#071321] shadow-md">
+              POPULAR
+            </div>
+
+            <div>
+              {/* Image */}
+              <div className="relative aspect-[16/10] w-full overflow-hidden rounded-lg bg-[#102235]">
                 <Image
                   src={turf2.image}
                   alt={turf2.imageAlt}
                   fill
-                  sizes="(max-width: 1024px) 100vw, 58vw"
-                  className="object-cover"
+                  sizes="(max-width: 1024px) 100vw, 48vw"
+                  className="object-cover transition-transform duration-500 hover:scale-105"
                 />
-                <div className="absolute right-4 top-4 bg-[#080808]/90 px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.2em] text-white border border-white/15">
+                <div className="absolute top-3 left-3 rounded-md bg-[#071321]/80 backdrop-blur-sm px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#B7F52A] border border-[#B7F52A]/30">
                   {turf2.code}
                 </div>
-              </ImageReveal>
+              </div>
+
+              {/* Title & Description */}
+              <div className="mt-6">
+                <h3 className="font-display text-3xl font-extrabold uppercase text-[#F3F5F2]">
+                  {turf2.name}
+                </h3>
+                <p className="mt-2 text-sm text-[#A7B1BC]">
+                  {turf2.description}
+                </p>
+              </div>
+
+              {/* Capacity & Dimensions */}
+              <div className="mt-5 grid grid-cols-2 gap-4 rounded-lg bg-[#102235] p-4 text-xs">
+                <div>
+                  <span className="text-[#A7B1BC] block">Capacity</span>
+                  <span className="font-bold text-[#F3F5F2] mt-0.5 block">
+                    {turf2.capacityLabel}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#A7B1BC] block">Dimensions</span>
+                  <span className="font-bold text-[#F3F5F2] mt-0.5 block">
+                    {turf2.dimensionsLabel}
+                  </span>
+                </div>
+              </div>
+
+              {/* Price Highlight */}
+              <div className="mt-6 flex items-baseline gap-2">
+                <span className="font-display text-4xl font-extrabold text-[#B7F52A]">
+                  ₹{turf2.hourlyRates.weekdayOffPeak}
+                </span>
+                <span className="text-sm font-medium text-[#A7B1BC]">
+                  / hour (Starts from)
+                </span>
+              </div>
+
+              {/* Amenities */}
+              <div className="mt-5">
+                <span className="text-xs font-bold uppercase tracking-wider text-[#A7B1BC] block mb-2.5">
+                  Amenities
+                </span>
+                <div className="grid grid-cols-2 gap-2 text-xs text-[#F3F5F2]">
+                  {turf2.facilities.map((fac) => (
+                    <div key={fac} className="flex items-center gap-2">
+                      <Check className="h-4 w-4 text-[#B7F52A] shrink-0" />
+                      <span>{fac}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
+
+            {/* CTA Button */}
+            <div className="mt-8 pt-6 border-t border-white/10">
+              <Link
+                href="/booking"
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#B7F52A] py-3 text-sm font-bold uppercase tracking-wider text-[#071321] transition-all hover:bg-[#A4DF1E] active:scale-95"
+              >
+                <span>BOOK THIS TURF</span>
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+            </div>
+          </EditorialReveal>
         </div>
       </div>
     </section>

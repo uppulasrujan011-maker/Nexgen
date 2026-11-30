@@ -1,20 +1,17 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
-import { ArrowUpRight, MapPin } from "lucide-react";
-import { motion } from "framer-motion";
-import { BUSINESS_CONTACT, SITE_CONTENT } from "@/lib/config/site-data";
+import Image from "next/image";
+import { ArrowRight, Trophy, Users, ShieldCheck } from "lucide-react";
+import { SITE_CONTENT } from "@/lib/config/site-data";
+import { EditorialReveal } from "@/components/motion/MotionPrimitives";
 
 export function HeroSection() {
   const { hero } = SITE_CONTENT;
 
   return (
-    <section
-      id="top"
-      className="relative flex min-h-svh w-full flex-col justify-end overflow-hidden bg-[#080808] pt-24"
-    >
-      {/* Full-bleed Arena Photography */}
+    <section className="relative min-h-[92vh] flex flex-col justify-between overflow-hidden bg-[#071321] pt-24 sm:pt-28">
+      {/* Background Arena Image with Dark Sports Overlay */}
       <div className="absolute inset-0 z-0">
         <Image
           src={hero.backgroundImage}
@@ -22,80 +19,101 @@ export function HeroSection() {
           fill
           priority
           sizes="100vw"
-          className="object-cover object-center"
+          className="object-cover object-center scale-105 transition-transform duration-1000"
         />
-        <div
-          className="absolute inset-0 bg-gradient-to-t from-[#080808] via-[#080808]/55 to-[#080808]/45"
-          aria-hidden="true"
-        />
-        <div
-          className="absolute inset-0 bg-gradient-to-r from-[#080808]/90 via-[#080808]/35 to-transparent"
-          aria-hidden="true"
-        />
+        {/* Deep Midnight Blue/Charcoal sports gradient */}
+        <div className="absolute inset-0 bg-gradient-to-r from-[#071321]/95 via-[#071321]/80 to-[#071321]/50" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#071321] via-transparent to-[#071321]/70" />
       </div>
 
-      {/* Foreground Content */}
-      <div className="relative z-10 mx-auto w-full max-w-[1440px] px-5 pb-10 pt-16 sm:px-8 sm:pb-14 lg:px-12 lg:pb-16">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
-          className="max-w-3xl"
-        >
-          <div className="mb-5 flex items-center gap-3">
-            <span className="h-[2px] w-8 bg-[#FF5A0A]" aria-hidden="true" />
-            <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.24em] text-white/80">
-              {hero.eyebrow}
+      {/* Main Content Area */}
+      <div className="relative z-10 mx-auto w-full max-w-[1440px] px-5 sm:px-8 lg:px-12 flex-1 flex flex-col justify-center py-12 sm:py-16">
+        <div className="max-w-3xl">
+          <EditorialReveal>
+            {/* Tagline */}
+            <div className="inline-flex items-center gap-2 rounded-full border border-[#B7F52A]/30 bg-[#102235]/70 px-3.5 py-1 text-xs font-bold uppercase tracking-widest text-[#B7F52A] backdrop-blur-sm">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#B7F52A] animate-pulse" />
+              <span>{hero.eyebrow}</span>
+            </div>
+
+            {/* Headline as requested:
+                YOUR GAME.
+                YOUR TURF.
+                YOUR RULES.
+            */}
+            <h1 className="mt-6 font-display text-6xl sm:text-7xl lg:text-8xl font-extrabold uppercase leading-[0.92] tracking-tight text-[#F3F5F2]">
+              YOUR GAME..
+              <br />
+              <span className="text-[#B7F52A]">YOUR TURF.</span>
+              <br />
+              YOUR RULES.
+            </h1>
+
+            {/* Supporting Text */}
+            <p className="mt-6 max-w-xl text-base sm:text-lg font-medium text-[#A7B1BC] leading-relaxed">
+              {hero.supportingText}
             </p>
+
+            {/* Action Buttons */}
+            <div className="mt-8 flex flex-wrap items-center gap-4">
+              <Link
+                href="/booking"
+                className="inline-flex items-center justify-center gap-2 rounded-md bg-[#B7F52A] px-7 py-3.5 text-sm font-bold uppercase tracking-wider text-[#071321] transition-all hover:bg-[#A4DF1E] hover:shadow-[0_0_25px_rgba(183,245,42,0.4)] active:scale-95"
+              >
+                <span>BOOK YOUR TURF</span>
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              <Link
+                href="/#turfs"
+                className="inline-flex items-center justify-center gap-2 rounded-md border border-white/20 bg-[#102235]/60 px-6 py-3.5 text-sm font-semibold uppercase tracking-wider text-[#F3F5F2] backdrop-blur-sm transition-colors hover:border-[#B7F52A] hover:text-[#B7F52A]"
+              >
+                EXPLORE OUR TURFS
+              </Link>
+            </div>
+          </EditorialReveal>
+        </div>
+      </div>
+
+      {/* Verified Business Stats Strip (as shown in reference) */}
+      <div className="relative z-10 border-t border-white/10 bg-[#071321]/90 backdrop-blur-md py-4">
+        <div className="mx-auto max-w-[1440px] px-5 sm:px-8 lg:px-12">
+          <div className="flex flex-wrap items-center gap-8 sm:gap-14 text-sm">
+            <div className="flex items-center gap-2.5">
+              <Trophy className="h-5 w-5 text-[#B7F52A]" />
+              <div>
+                <span className="font-display text-xl font-bold text-[#F3F5F2] leading-none block">
+                  2
+                </span>
+                <span className="text-xs text-[#A7B1BC] font-medium">
+                  Premium Turfs
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <Users className="h-5 w-5 text-[#B7F52A]" />
+              <div>
+                <span className="font-display text-xl font-bold text-[#F3F5F2] leading-none block">
+                  100+
+                </span>
+                <span className="text-xs text-[#A7B1BC] font-medium">
+                  Active Teams
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck className="h-5 w-5 text-[#B7F52A]" />
+              <div>
+                <span className="font-display text-xl font-bold text-[#F3F5F2] leading-none block">
+                  100%
+                </span>
+                <span className="text-xs text-[#A7B1BC] font-medium">
+                  Game On Rain or Shine
+                </span>
+              </div>
+            </div>
           </div>
-
-          <h1 className="font-display text-[3.25rem] leading-[0.92] font-bold uppercase tracking-[-0.02em] text-white sm:text-7xl lg:text-[5.75rem]">
-            <span className="block">{hero.headlineLine1}</span>
-            <span className="block text-[#FF5A0A]">{hero.headlineLine2}</span>
-          </h1>
-
-          <p className="mt-6 max-w-xl text-base leading-relaxed text-white/80 sm:text-lg">
-            {hero.supportingText}
-          </p>
-
-          <div className="mt-9 flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
-            <Link
-              href="/booking"
-              className="inline-flex items-center justify-center gap-2.5 bg-[#FF5A0A] px-7 py-4 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors hover:bg-[#E04A00] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-            >
-              <span>{hero.primaryCta}</span>
-              <ArrowUpRight className="h-4 w-4" />
-            </Link>
-            <Link
-              href="/#editorial"
-              className="inline-flex items-center justify-center border border-white/35 bg-[#080808]/40 px-7 py-4 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors hover:border-white hover:bg-white hover:text-[#080808]"
-            >
-              {hero.secondaryCta}
-            </Link>
-          </div>
-        </motion.div>
-
-        {/* Bottom Arena Metadata Strip */}
-        <div className="mt-12 flex flex-col gap-4 border-t border-white/15 pt-5 text-xs text-white/70 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 uppercase tracking-[0.16em]">
-            <span>
-              <strong className="text-white font-semibold">01</strong> Turf 01
-              &amp; <strong className="text-white font-semibold">02</strong>{" "}
-              Turf 02
-            </span>
-            <span className="hidden sm:inline text-white/30">/</span>
-            <span>{BUSINESS_CONTACT.openingHoursDisplay}</span>
-          </div>
-
-          <a
-            href={BUSINESS_CONTACT.googleMapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 uppercase tracking-[0.16em] text-white/80 transition-colors hover:text-[#FF5A0A]"
-          >
-            <MapPin className="h-3.5 w-3.5 text-[#FF5A0A]" />
-            <span>Directions on Google Maps</span>
-          </a>
         </div>
       </div>
     </section>
