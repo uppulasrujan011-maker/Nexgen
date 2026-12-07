@@ -1,24 +1,23 @@
 @import "tailwindcss";
 
 :root {
-  /* Smashbox Reference Inspired Sports Arena Palette */
-  --bg-primary: #071321;
-  --bg-secondary: #0D1B2A;
-  --bg-surface: #102235;
-  --bg-surface-elevated: #162B42;
+  /* 60-25-10-5 Iron Black / Chalk / Volt Lime / Graphite System */
+  --bg-primary: #0D0D0D;
+  --bg-secondary: #141414;
+  --bg-surface: #262626;
+  --bg-surface-elevated: #2E2E2E;
 
-  --accent-lime: #B7F52A;
-  --accent-lime-hover: #A4DF1E;
-  --accent-lime-muted: rgba(183, 245, 42, 0.15);
-  
-  --text-primary: #F3F5F2;
-  --text-secondary: #A7B1BC;
-  --text-muted: #6B7C8F;
+  --accent-lime: #D4FF3A;
+  --accent-lime-hover: #C0EB28;
+  --accent-lime-muted: rgba(212, 255, 58, 0.14);
+
+  --text-primary: #F5F5F5;
+  --text-secondary: #A3A3A3;
+  --text-muted: #737373;
+  --button-text: #111111;
 
   --border-subtle: rgba(255, 255, 255, 0.12);
-  --border-highlight: rgba(183, 245, 42, 0.35);
-
-  --brand-orange: #FF5A0A;
+  --border-highlight: rgba(212, 255, 58, 0.45);
 }
 
 @theme inline {
@@ -34,10 +33,10 @@
   --color-text-main: var(--text-primary);
   --color-text-sub: var(--text-secondary);
   --color-text-muted: var(--text-muted);
+  --color-btn-text: var(--button-text);
 
   --color-border-subtle: var(--border-subtle);
   --color-border-highlight: var(--border-highlight);
-  --color-brand-orange: var(--brand-orange);
 
   --font-display: var(--font-barlow), ui-sans-serif, system-ui, sans-serif;
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
@@ -64,7 +63,7 @@ body {
 
 ::selection {
   background-color: var(--accent-lime);
-  color: #071321;
+  color: var(--button-text);
 }
 
 /* Scrollbar polish */
@@ -72,12 +71,12 @@ body {
   width: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #071321;
+  background: #0D0D0D;
 }
 ::-webkit-scrollbar-thumb {
-  background: #162B42;
+  background: #262626;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #B7F52A;
+  background: #D4FF3A;
 }

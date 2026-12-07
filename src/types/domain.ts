@@ -1,6 +1,8 @@
 export type TurfId = "turf-1" | "turf-2";
 
-export type PricingSlotType = "weekday" | "weekend" | "peak" | "off_peak" | "special";
+export type DayRateType = "weekday" | "weekend";
+
+export type TimeBandType = "off_peak" | "peak" | "night";
 
 export type SlotStatus =
   | "available"
@@ -9,11 +11,25 @@ export type SlotStatus =
   | "held"
   | "unavailable";
 
+export interface HeroStatItem {
+  id: string;
+  value: string;
+  label: string;
+}
+
+export interface BookingRuleItem {
+  id: "advance" | "cancellation" | "reschedule" | "rain";
+  title: string;
+  summary: string;
+  detail: string;
+  isPlaceholder: boolean;
+}
+
 export interface BusinessContactConfig {
   brandName: string;
   tagline: string;
-  /** Clearly marked placeholder defaults editable from /admin later */
   isPlaceholderContact: boolean;
+  isAddressVerified: boolean;
   addressLine1: string;
   addressLine2: string;
   cityStatePin: string;
@@ -25,6 +41,8 @@ export interface BusinessContactConfig {
   openingTime24: string;
   closingTime24: string;
   googleMapsUrl: string;
+  googleMapsEmbedUrl: string;
+  googleBusinessUrl: string;
   googleReviewUrl: string | null;
   instagramHandle: string;
   instagramUrl: string;
@@ -32,10 +50,81 @@ export interface BusinessContactConfig {
   logoLightPath: string | null;
 }
 
+export interface TurfPricingRates {
+  weekdayOffPeak: number;
+  weekendOffPeak: number;
+  weekdayPeak: number;
+  weekendPeak: number;
+  weekdayNight: number;
+  weekendNight: number;
+  isPlaceholderPeakPricing: boolean;
+  isPlaceholderNightPricing: boolean;
+}
+
+export interface MorningOfferConfig {
+  id: string;
+  title: string;
+  badge: string;
+  headline: string;
+  scheduleLabel: string;
+  description: string;
+  /** 24-hour inclusive start (e.g. 9 = 9:00 AM) */
+  startHour24: number;
+  /** 24-hour exclusive end (e.g. 15 = 3:00 PM) */
+  endHour24: number;
+  applicableDays: "everyday" | "weekday" | "weekend";
+  applicableTurfs: TurfId[];
+  chargeableDurationMinutes: number;
+  playingDurationMinutes: number;
+  eligibleSelectedDurationsMinutes: number[];
+  validUntil: string;
+  terms: string;
+  isActive: boolean;
+}
+
+export interface PricingSystemConfig {
+  openingHour24: number;
+  closingHour24: number;
+  /** 24-hour start of evening peak rates (e.g. 16 = 4:00 PM) */
+  peakStartHour24: number;
+  /** 24-hour start of night tariff window (e.g. 19 = 7:00 PM onwards) */
+  nightStartHour24: number;
+  peakRateNote: string;
+  nightRateNote: string;
+  turfRates: Record<TurfId, TurfPricingRates>;
+  morningOffer: MorningOfferConfig;
+}
+
+export interface BookingQuoteResult {
+  turfId: TurfId;
+  turfCode: string;
+  turfName: string;
+  dayRateType: DayRateType;
+  dayRateLabel: string;
+  timeBand: TimeBandType;
+  timeBandLabel: string;
+  isPlaceholderRate: boolean;
+  rateNotice: string | null;
+  hourlyRate: number;
+  selectedDurationMinutes: number;
+  effectivePlayingMinutes: number;
+  effectivePlayingLabel: string;
+  chargeableMinutes: number;
+  normalPrice: number;
+  isMorningOfferEligible: boolean;
+  appliedOfferTitle: string | null;
+  savingsAmount: number;
+  estimatedTotal: number;
+  endTimeFormatted: string;
+  isValidSlotWindow: boolean;
+}
+
 export interface TurfSpec {
   id: TurfId;
   code: string;
+  shortName: string;
   name: string;
+  displayLabel: string;
   editorialTitle: string;
   subtitle: string;
   description: string;
@@ -46,12 +135,7 @@ export interface TurfSpec {
   dimensionsLabel: string;
   surfaceType: string;
   isMaintenanceMode: boolean;
-  hourlyRates: {
-    weekdayOffPeak: number;
-    weekdayPeak: number;
-    weekend: number;
-    isPlaceholderPricing: boolean;
-  };
+  hourlyRates: TurfPricingRates;
   facilities: string[];
   allowedDurationsMinutes: number[];
   nextAvailableHint: string;
@@ -70,7 +154,7 @@ export interface OfferItem {
   badge: string;
   description: string;
   discountLabel: string;
-  applicableTurf: "Both Turfs" | "Turf 01" | "Turf 02";
+  applicableTurf: "Both Turfs" | "Turf 1" | "Turf 2";
   couponCode: string;
   validUntil: string;
   terms: string;

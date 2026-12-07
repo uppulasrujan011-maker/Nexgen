@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, X, ArrowUpRight } from "lucide-react";
+import { Menu, X, ArrowUpRight, Phone } from "lucide-react";
 import { NexgenLogo } from "@/components/brand/NexgenLogo";
+import { BUSINESS_CONTACT } from "@/lib/config/site-data";
 import { buildWhatsAppBookingUrl } from "@/lib/whatsapp/links";
 
 const NAV_ITEMS = [
@@ -47,8 +48,8 @@ export function Navbar() {
       <header
         className={`fixed inset-x-0 top-0 z-50 transition-all duration-300 ${
           scrolled
-            ? "bg-[#071321]/95 backdrop-blur-md border-b border-white/10 shadow-lg"
-            : "bg-gradient-to-b from-[#071321]/90 via-[#071321]/60 to-transparent"
+            ? "bg-[#0D0D0D]/95 backdrop-blur-md border-b border-white/12 shadow-lg"
+            : "bg-gradient-to-b from-[#0D0D0D]/90 via-[#0D0D0D]/55 to-transparent"
         }`}
       >
         <div className="mx-auto flex h-20 max-w-[1440px] items-center justify-between px-5 sm:px-8 lg:px-12">
@@ -68,8 +69,8 @@ export function Navbar() {
                 <Link
                   key={item.label}
                   href={item.href}
-                  className={`text-sm font-medium transition-colors hover:text-[#B7F52A] ${
-                    isCurrent ? "text-[#B7F52A]" : "text-[#A7B1BC]"
+                  className={`text-sm font-medium transition-colors hover:text-[#D4FF3A] ${
+                    isCurrent ? "text-[#D4FF3A]" : "text-[#A3A3A3]"
                   }`}
                 >
                   {item.label}
@@ -80,9 +81,16 @@ export function Navbar() {
 
           {/* Desktop Right CTA */}
           <div className="hidden md:flex items-center gap-4">
+            <a
+              href={`tel:${BUSINESS_CONTACT.phoneRaw}`}
+              className="hidden lg:inline-flex items-center gap-1.5 text-xs font-semibold text-[#F5F5F5] hover:text-[#D4FF3A] transition-colors"
+            >
+              <Phone className="h-3.5 w-3.5 text-[#D4FF3A]" />
+              <span>{BUSINESS_CONTACT.phoneDisplay}</span>
+            </a>
             <Link
               href="/booking"
-              className="inline-flex items-center justify-center rounded-md bg-[#B7F52A] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#071321] transition-all duration-200 hover:bg-[#A4DF1E] hover:shadow-[0_0_20px_rgba(183,245,42,0.35)] active:scale-95"
+              className="inline-flex items-center justify-center rounded-md bg-[#D4FF3A] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#111111] transition-colors hover:bg-[#C0EB28] active:scale-95"
             >
               Book Now
             </Link>
@@ -92,7 +100,7 @@ export function Navbar() {
           <div className="flex md:hidden items-center gap-3">
             <Link
               href="/booking"
-              className="rounded-md bg-[#B7F52A] px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-[#071321] transition-colors hover:bg-[#A4DF1E]"
+              className="rounded-md bg-[#D4FF3A] px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-[#111111] transition-colors hover:bg-[#C0EB28]"
             >
               Book Now
             </Link>
@@ -101,7 +109,7 @@ export function Navbar() {
               onClick={() => setDrawerOpen(true)}
               aria-label="Open navigation menu"
               aria-expanded={drawerOpen}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#102235] text-white hover:border-[#B7F52A] hover:text-[#B7F52A]"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#262626] text-[#F5F5F5] hover:border-[#D4FF3A] hover:text-[#D4FF3A]"
             >
               <Menu className="h-5 w-5" />
             </button>
@@ -122,15 +130,15 @@ export function Navbar() {
             onClick={() => setDrawerOpen(false)}
             aria-hidden="true"
           />
-          <div className="relative z-10 flex h-full w-full max-w-xs flex-col justify-between bg-[#071321] border-l border-white/10 p-6 overflow-y-auto">
+          <div className="relative z-10 flex h-full w-full max-w-xs flex-col justify-between bg-[#0D0D0D] border-l border-white/12 p-6 overflow-y-auto">
             <div>
-              <div className="flex items-center justify-between pb-6 border-b border-white/10">
+              <div className="flex items-center justify-between pb-6 border-b border-white/12">
                 <NexgenLogo size="sm" href="/" />
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(false)}
                   aria-label="Close navigation menu"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#102235] text-white hover:border-[#B7F52A] hover:text-[#B7F52A]"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#262626] text-[#F5F5F5] hover:border-[#D4FF3A] hover:text-[#D4FF3A]"
                 >
                   <X className="h-5 w-5" />
                 </button>
@@ -142,29 +150,36 @@ export function Navbar() {
                     key={item.label}
                     href={item.href}
                     onClick={() => setDrawerOpen(false)}
-                    className="flex items-center justify-between rounded-lg px-4 py-3 text-base font-semibold text-[#F3F5F2] hover:bg-[#102235] hover:text-[#B7F52A] transition-colors"
+                    className="flex items-center justify-between rounded-lg px-4 py-3 text-base font-semibold text-[#F5F5F5] hover:bg-[#262626] hover:text-[#D4FF3A] transition-colors"
                   >
                     <span>{item.label}</span>
-                    <ArrowUpRight className="h-4 w-4 text-[#A7B1BC]" />
+                    <ArrowUpRight className="h-4 w-4 text-[#A3A3A3]" />
                   </Link>
                 ))}
               </nav>
             </div>
 
-            <div className="mt-8 space-y-3 pt-6 border-t border-white/10">
+            <div className="mt-8 space-y-3 pt-6 border-t border-white/12">
               <Link
                 href="/booking"
                 onClick={() => setDrawerOpen(false)}
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-[#B7F52A] px-5 py-3 text-xs font-bold uppercase tracking-wider text-[#071321] hover:bg-[#A4DF1E]"
+                className="flex w-full items-center justify-center gap-2 rounded-md bg-[#D4FF3A] px-5 py-3 text-xs font-bold uppercase tracking-wider text-[#111111] hover:bg-[#C0EB28]"
               >
                 <span>Book Your Turf</span>
                 <ArrowUpRight className="h-4 w-4" />
               </Link>
               <a
+                href={`tel:${BUSINESS_CONTACT.phoneRaw}`}
+                className="flex w-full items-center justify-center gap-2 rounded-md border border-white/15 bg-[#262626] px-5 py-2.5 text-xs font-semibold text-[#F5F5F5] hover:border-[#D4FF3A]"
+              >
+                <Phone className="h-3.5 w-3.5 text-[#D4FF3A]" />
+                <span>{BUSINESS_CONTACT.phoneDisplay}</span>
+              </a>
+              <a
                 href={buildWhatsAppBookingUrl()}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex w-full items-center justify-center gap-2 rounded-md border border-white/15 bg-[#102235] px-5 py-2.5 text-xs font-semibold text-[#F3F5F2] hover:border-white/30"
+                className="flex w-full items-center justify-center gap-2 rounded-md border border-white/15 bg-[#262626] px-5 py-2.5 text-xs font-semibold text-[#F5F5F5] hover:border-white/30"
               >
                 WhatsApp Desk
               </a>

@@ -1,5 +1,66 @@
 import { BUSINESS_CONTACT } from "@/lib/config/site-data";
 
+export interface BookingRequestData {
+  referenceId: string;
+  turfName: string;
+  turfCode: string;
+  dateLabel: string;
+  dayRateLabel: string;
+  timeBandLabel: string;
+  startTime: string;
+  endTime: string;
+  playingDurationLabel: string;
+  customerName: string;
+  customerPhone: string;
+  playerCount?: string;
+  specialRequests?: string;
+  hourlyRate: number;
+  isPlaceholderRate: boolean;
+  appliedOfferTitle?: string | null;
+  estimatedTotal: number;
+}
+
+/**
+ * Builds the official WhatsApp match booking request message string.
+ */
+export function buildWhatsAppBookingRequestMessage(
+  data: BookingRequestData
+): string {
+  const turfDisplay = `${data.turfName} (${data.turfCode})`;
+
+  const lines = [
+    "NEXGEN BOX CRICKET — BOOKING REQUEST",
+    `Ref: #${data.referenceId}`,
+    "",
+    `Customer: ${data.customerName}`,
+    `Mobile: ${data.customerPhone}`,
+    data.playerCount ? `Players: ${data.playerCount}` : null,
+    `Turf: ${turfDisplay}`,
+    `Date: ${data.dateLabel}`,
+    `Starting Time: ${data.startTime} (Ends ${data.endTime})`,
+    `Playing Duration: ${data.playingDurationLabel}`,
+    `Pricing Tier: ${data.dayRateLabel} • ${data.timeBandLabel}`,
+    data.appliedOfferTitle ? `Offer: ${data.appliedOfferTitle}` : null,
+    `Applicable Rate: ₹${data.hourlyRate}/hour${data.isPlaceholderRate ? " (Placeholder — confirm final)" : ""}`,
+    `Estimated Total: ₹${data.estimatedTotal}${data.isPlaceholderRate ? " (Estimated)" : ""}`,
+    data.specialRequests ? `Special Requests: ${data.specialRequests}` : null,
+    "",
+    "Please confirm availability for this booking.",
+  ].filter((line): line is string => line !== null);
+
+  return lines.join("\n");
+}
+
+/**
+ * Builds the official wa.me click-to-chat URL.
+ * Never auto-sends; opens WhatsApp so the customer can review and send manually.
+ */
+export function buildWhatsAppBookingRequestUrl(data: BookingRequestData): string {
+  const number = BUSINESS_CONTACT.whatsappNumber.replace(/\D/g, "");
+  const message = buildWhatsAppBookingRequestMessage(data);
+  return `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
+}
+
 export interface PrefilledWhatsAppBooking {
   turfName?: string;
   date?: string;
@@ -10,10 +71,6 @@ export interface PrefilledWhatsAppBooking {
   notes?: string;
 }
 
-/**
- * Generates a direct wa.me link with prefilled booking or inquiry details.
- * Phase 1 uses standard WhatsApp text links; Phase 4 adds Meta Cloud API automation.
- */
 export function buildWhatsAppBookingUrl(
   details?: PrefilledWhatsAppBooking
 ): string {
@@ -23,7 +80,7 @@ export function buildWhatsAppBookingUrl(
     const generalMsg = [
       "Hi Nexgen Box Cricket!",
       "I would like to check turf availability and book a slot.",
-      "Turf Preference: Turf 01 / Turf 02",
+      "Turf Preference: Big Turf (Turf 1) / Small Turf (Turf 2)",
       "Preferred Date & Time:",
     ].join("\n");
     return `https://wa.me/${number}?text=${encodeURIComponent(generalMsg)}`;
@@ -52,7 +109,7 @@ export function buildWhatsAppOfferUrl(offerTitle: string, couponCode?: string) {
     "Hi Nexgen Box Cricket!",
     `I would like to book a turf slot using the offer: ${offerTitle}`,
     couponCode ? `Code: ${couponCode}` : null,
-    "Preferred Turf (Turf 01 / Turf 02):",
+    "Preferred Turf: Big Turf (Turf 1) / Small Turf (Turf 2)",
     "Preferred Date & Time:",
   ]
     .filter(Boolean)
