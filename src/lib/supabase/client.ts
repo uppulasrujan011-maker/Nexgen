@@ -1,25 +1,66 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { TurfId } from "@/types/domain";
 
-export interface BookingInsertPayload {
+export type BookingStatus = "pending" | "confirmed" | "rejected" | "cancelled";
+
+export interface BookingRecord {
+  id: number;
   reference_id: string;
   turf_id: TurfId;
+  turf_name: string;
   booking_date: string;
   start_hour: number;
+  start_time: string;
+  end_time: string;
   selected_duration_minutes: number;
   effective_playing_minutes: number;
+  playing_duration_label: string;
   customer_name: string;
   customer_phone: string;
-  player_count?: string | null;
-  special_requests?: string | null;
+  player_count: string | null;
+  special_requests: string | null;
   pricing_tier: "weekday" | "weekend";
-  applied_offer?: string | null;
-  estimated_total?: number | null;
+  hourly_rate: number | null;
+  applied_offer: string | null;
+  estimated_total: number | null;
+  status: BookingStatus;
+  admin_notes: string | null;
+  created_at: string;
+  updated_at: string;
+  confirmed_at: string | null;
+  confirmed_by: string | null;
 }
 
-export interface BookedSlotHourRow {
+export interface ActiveSlotHourRow {
   slot_hour: number;
-  status: "pending" | "confirmed" | "cancelled";
+  status: "pending" | "confirmed";
+}
+
+export interface SlotAvailabilityResult {
+  configured: boolean;
+  pendingHours: number[];
+  confirmedHours: number[];
+  error: string | null;
+}
+
+export interface SubmitBookingInput {
+  turfId: TurfId;
+  bookingDate: string;
+  startHour: number;
+  durationMinutes: number;
+  customerName: string;
+  customerPhone: string;
+  playerCount?: string;
+  specialRequests?: string;
+  website?: string; // Honeypot field
+}
+
+export interface SubmitBookingResponse {
+  ok: boolean;
+  referenceId?: string;
+  error?: string;
+  conflict?: boolean;
+  statusCode?: number;
 }
 
 let cachedClient: SupabaseClient | null = null;
@@ -31,9 +72,7 @@ function getSupabaseCredentials(): { url: string; key: string } | null {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   )?.trim();
 
-  if (!url || !key) {
-    return null;
-  }
+  if (!url || !key) return null;
   return { url, key };
 }
 
@@ -51,20 +90,21 @@ export function getSupabaseClient(): SupabaseClient | null {
 }
 
 /**
- * Fetches occupied hours for a given turf & ISO date from the public-safe
- * `booked_slot_hours` table (exposes zero customer PII).
+ * Fetches active (`pending` and `confirmed`) slot hours for a given turf & ISO date
+ * from the public-safe `booked_slot_hours` table (exposes zero customer PII).
  */
-export async function fetchBookedSlotHours(
+export async function fetchSlotAvailability(
   turfId: TurfId,
   bookingDateIso: string
-): Promise<{
-  configured: boolean;
-  bookedHours: number[];
-  error: string | null;
-}> {
+): Promise<SlotAvailabilityResult> {
   const client = getSupabaseCredentials() ? getSupabaseClient() : null;
   if (!client) {
-    return { configured: false, bookedHours: [], error: null };
+    return {
+      configured: false,
+      pendingHours: [],
+      confirmedHours: [],
+      error: null,
+    };
   }
 
   const { data, error } = await client
@@ -72,66 +112,65 @@ export async function fetchBookedSlotHours(
     .select("slot_hour, status")
     .eq("turf_id", turfId)
     .eq("booking_date", bookingDateIso)
-    .neq("status", "cancelled");
+    .in("status", ["pending", "confirmed"]);
 
   if (error) {
-    return { configured: true, bookedHours: [], error: error.message };
-  }
-
-  const hours = Array.from(
-    new Set((data as BookedSlotHourRow[] | null)?.map((row) => row.slot_hour) ?? [])
-  );
-  return { configured: true, bookedHours: hours, error: null };
-}
-
-/**
- * Inserts a new booking request into `public.bookings`.
- * Note: intentionally avoids `.select()` so anonymous callers never need SELECT
- * permissions on customer PII. Conflicts trigger Postgres 23505 via trigger.
- */
-export async function insertBookingRequest(
-  payload: BookingInsertPayload
-): Promise<{
-  configured: boolean;
-  ok: boolean;
-  conflict: boolean;
-  error: string | null;
-}> {
-  const client = getSupabaseClient();
-  if (!client) {
-    return { configured: false, ok: false, conflict: false, error: null };
-  }
-
-  const { error } = await client.from("bookings").insert({
-    reference_id: payload.reference_id,
-    turf_id: payload.turf_id,
-    booking_date: payload.booking_date,
-    start_hour: payload.start_hour,
-    selected_duration_minutes: payload.selected_duration_minutes,
-    effective_playing_minutes: payload.effective_playing_minutes,
-    customer_name: payload.customer_name,
-    customer_phone: payload.customer_phone,
-    player_count: payload.player_count ?? null,
-    special_requests: payload.special_requests ?? null,
-    pricing_tier: payload.pricing_tier,
-    applied_offer: payload.applied_offer ?? null,
-    estimated_total: payload.estimated_total ?? null,
-    status: "pending",
-  });
-
-  if (error) {
-    const isConflict =
-      error.code === "23505" ||
-      error.message.toLowerCase().includes("duplicate");
     return {
       configured: true,
-      ok: false,
-      conflict: isConflict,
-      error: isConflict
-        ? "One or more hours in this slot were just booked. Please pick another time."
-        : error.message,
+      pendingHours: [],
+      confirmedHours: [],
+      error: error.message,
     };
   }
 
-  return { configured: true, ok: true, conflict: false, error: null };
+  const rows = (data as ActiveSlotHourRow[] | null) ?? [];
+  const pendingSet = new Set<number>();
+  const confirmedSet = new Set<number>();
+
+  for (const row of rows) {
+    if (row.status === "confirmed") {
+      confirmedSet.add(row.slot_hour);
+    } else if (row.status === "pending") {
+      pendingSet.add(row.slot_hour);
+    }
+  }
+
+  return {
+    configured: true,
+    pendingHours: Array.from(pendingSet),
+    confirmedHours: Array.from(confirmedSet),
+    error: null,
+  };
+}
+
+/**
+ * Submits a customer booking request through `/api/bookings` so it undergoes
+ * server-side validation, honeypot check, rate limiting, and Supabase insert
+ * with initial status PENDING before WhatsApp opens.
+ */
+export async function submitBookingRequest(
+  input: SubmitBookingInput
+): Promise<SubmitBookingResponse> {
+  try {
+    const res = await fetch("/api/bookings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+
+    const data = (await res.json()) as SubmitBookingResponse;
+    return {
+      ok: Boolean(res.ok && data.ok),
+      referenceId: data.referenceId,
+      error: data.error,
+      conflict: data.conflict,
+      statusCode: res.status,
+    };
+  } catch {
+    return {
+      ok: false,
+      error:
+        "Network error while saving your booking request. Please check your connection and try again.",
+    };
+  }
 }

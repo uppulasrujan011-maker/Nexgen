@@ -8,41 +8,56 @@ import {
 } from "@/types/domain";
 
 /**
+ * Standard simplified booking duration choices for /booking
+ */
+export const BOOKING_DURATION_OPTIONS: ReadonlyArray<{
+  minutes: number;
+  label: string;
+  hoursCount: number;
+}> = [
+  { minutes: 60, label: "1 Hour", hoursCount: 1 },
+  { minutes: 120, label: "2 Hours", hoursCount: 2 },
+  { minutes: 180, label: "3 Hours", hoursCount: 3 },
+  { minutes: 240, label: "4 Hours", hoursCount: 4 },
+];
+
+/**
  * Centralized Nexgen Pricing, Rules & Morning Offer Configuration
  * ---------------------------------------------------------------------------
- * Official daytime rates (06:00 AM – 04:00 PM) serve as Off-Peak rates.
- * Peak (04:00 PM – 07:00 PM) and Night (07:00 PM – 12:00 AM) rates are
- * editable placeholder values until owner finalization.
+ * Confirmed Venue Board Pricing (All hours 06:00 AM – 12:00 AM):
+ *   - Big Turf (Turf 1): Mon–Fri ₹800/hr | Sat–Sun ₹1,000/hr
+ *   - Small Turf (Turf 2): Mon–Fri ₹600/hr | Sat–Sun ₹700/hr
+ * No invented night surcharges are applied.
  */
 export const PRICING_CONFIG: PricingSystemConfig = {
   openingHour24: 6, // 06:00 AM
   closingHour24: 24, // 12:00 AM Midnight
-  peakStartHour24: 16, // 04:00 PM onwards = Peak
-  nightStartHour24: 19, // 07:00 PM onwards = Night
+  peakStartHour24: 16, // Standard schedule window reference
+  nightStartHour24: 19, // Standard schedule window reference
   peakRateNote:
-    "Placeholder Peak tariff (04:00 PM – 07:00 PM) — final rate confirmed on WhatsApp.",
+    "Standard confirmed turf tariff applies across all open hours (06:00 AM – 12:00 AM).",
   nightRateNote:
-    "Placeholder Night tariff (07:00 PM – 12:00 AM) — final rate confirmed on WhatsApp.",
+    "Standard confirmed turf tariff applies across all open hours (06:00 AM – 12:00 AM).",
   turfRates: {
     "turf-1": {
       weekdayOffPeak: 800,
       weekendOffPeak: 1000,
-      weekdayPeak: 1000,
-      weekendPeak: 1200,
-      weekdayNight: 1200,
-      weekendNight: 1400,
-      isPlaceholderPeakPricing: true,
-      isPlaceholderNightPricing: true,
+      weekdayPeak: 800,
+      weekendPeak: 1000,
+      weekdayNight: 800,
+      weekendNight: 1000,
+      isPlaceholderPeakPricing: false,
+      isPlaceholderNightPricing: false,
     },
     "turf-2": {
       weekdayOffPeak: 600,
       weekendOffPeak: 700,
-      weekdayPeak: 800,
-      weekendPeak: 900,
-      weekdayNight: 900,
-      weekendNight: 1000,
-      isPlaceholderPeakPricing: true,
-      isPlaceholderNightPricing: true,
+      weekdayPeak: 600,
+      weekendPeak: 700,
+      weekdayNight: 600,
+      weekendNight: 700,
+      isPlaceholderPeakPricing: false,
+      isPlaceholderNightPricing: false,
     },
   },
   morningOffer: {
@@ -52,14 +67,14 @@ export const PRICING_CONFIG: PricingSystemConfig = {
     headline: "BOOK 1 HOUR. PLAY 2 HOURS.",
     scheduleLabel: "EVERY DAY | 9 AM – 3 PM",
     description:
-      "Book 1 hour between 9:00 AM and 3:00 PM on any day and play 2 full hours at the applicable 1-hour weekday or weekend off-peak rate.",
+      "Book 1 hour between 9:00 AM and 3:00 PM on any day and play 2 full hours at the applicable 1-hour weekday or weekend rate.",
     startHour24: 9,
     endHour24: 15, // Bookings starting 09:00 AM up to 02:59 PM
     applicableDays: "everyday",
     applicableTurfs: ["turf-1", "turf-2"],
     chargeableDurationMinutes: 60,
     playingDurationMinutes: 120,
-    eligibleSelectedDurationsMinutes: [60, 90, 120],
+    eligibleSelectedDurationsMinutes: [60, 120],
     validUntil: "Every Day • 9:00 AM – 3:00 PM",
     terms:
       "Applicable on bookings starting between 9:00 AM and 3:00 PM daily. Pay the applicable 1-hour turf rate and get 2 hours of playing time.",
@@ -221,25 +236,14 @@ export function calculateBookingQuote(params: {
 
   const timeBand = getTimeBandForHour(startHour24, config);
 
-  let hourlyRate =
+  const hourlyRate =
     dayRateType === "weekend" ? rates.weekendOffPeak : rates.weekdayOffPeak;
-  let timeBandLabel = "Off-Peak (06:00 AM – 04:00 PM)";
-  let isPlaceholderRate = false;
-  let rateNotice: string | null = null;
-
-  if (timeBand === "peak") {
-    hourlyRate =
-      dayRateType === "weekend" ? rates.weekendPeak : rates.weekdayPeak;
-    timeBandLabel = "Peak Hours (04:00 PM – 07:00 PM)";
-    isPlaceholderRate = rates.isPlaceholderPeakPricing;
-    rateNotice = rates.isPlaceholderPeakPricing ? config.peakRateNote : null;
-  } else if (timeBand === "night") {
-    hourlyRate =
-      dayRateType === "weekend" ? rates.weekendNight : rates.weekdayNight;
-    timeBandLabel = "Night Hours (07:00 PM – 12:00 AM)";
-    isPlaceholderRate = rates.isPlaceholderNightPricing;
-    rateNotice = rates.isPlaceholderNightPricing ? config.nightRateNote : null;
-  }
+  const timeBandLabel =
+    dayRateType === "weekend"
+      ? "Weekend Rate (Sat–Sun)"
+      : "Weekday Rate (Mon–Fri)";
+  const isPlaceholderRate = false;
+  const rateNotice: string | null = null;
 
   const normalPrice = Math.round((hourlyRate * effectivePlayingMinutes) / 60);
   const estimatedTotal = Math.round((hourlyRate * chargeableMinutes) / 60);

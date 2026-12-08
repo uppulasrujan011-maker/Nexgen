@@ -1,386 +1,1656 @@
 "use client";
 
-import { useState } from "react";
+import React, { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
-  LayoutDashboard,
-  CalendarCheck,
-  Trophy,
-  DollarSign,
-  Wrench,
-  Settings,
-  LogOut,
-  TrendingUp,
-  Plus,
-  RefreshCw,
-  Search,
+  AlertTriangle,
+  Calendar,
+  CalendarClock,
   CheckCircle2,
   Clock,
-  ArrowUpRight,
+  ExternalLink,
+  Filter,
+  IndianRupee,
+  LayoutGrid,
+  ListChecks,
+  LogOut,
+  MessageCircle,
+  Phone,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Tag,
+  Users,
+  X,
+  XCircle,
 } from "lucide-react";
 import { NexgenLogo } from "@/components/brand/NexgenLogo";
+import {
+  adminCancelBookingAction,
+  adminConfirmBookingAction,
+  adminListBookingsAction,
+  adminRejectBookingAction,
+  adminRescheduleBookingAction,
+  adminSignOutAction,
+} from "@/app/admin/actions";
+import {
+  BOOKING_RULES,
+  PRICING_CONFIG,
+  calculateBookingQuote,
+  formatHour12,
+} from "@/lib/config/pricing";
 import { BUSINESS_CONTACT, TURFS } from "@/lib/config/site-data";
+import type { BookingRecord, BookingStatus } from "@/lib/supabase/client";
+import {
+  buildAdminStatusWhatsAppUrl,
+  normalizeWhatsAppDigits,
+} from "@/lib/whatsapp/links";
+import type { TurfId } from "@/types/domain";
 
-interface BookingEntry {
-  id: string;
-  dateTime: string;
-  turf: string;
-  customer: string;
-  phone: string;
-  status: "Confirmed" | "Pending" | "Completed" | "Cancelled";
-  amount: number;
+interface AdminDashboardClientProps {
+  initialBookings: BookingRecord[];
+  adminEmail: string;
 }
 
-export function AdminDashboardClient() {
-  const [activeTab, setActiveTab] = useState<string>("Dashboard");
-  const [filterQuery, setFilterQuery] = useState<string>("");
+type AdminTab = "bookings" | "schedule" | "pricing";
+type StatusFilter = "all" | BookingStatus;
 
-  const [bookings, setBookings] = useState<BookingEntry[]>([
-    {
-      id: "BK-101",
-      dateTime: "Sample Slot • 6:00 PM – 7:00 PM",
-      turf: "Big Turf (Turf 1)",
-      customer: "Sample Player 1",
-      phone: BUSINESS_CONTACT.phoneDisplay,
-      status: "Confirmed",
-      amount: 1000,
-    },
-    {
-      id: "BK-102",
-      dateTime: "Sample Slot • 7:00 PM – 9:00 PM",
-      turf: "Small Turf (Turf 2)",
-      customer: "Sample Player 2",
-      phone: BUSINESS_CONTACT.phoneDisplay,
-      status: "Pending",
-      amount: 1800,
-    },
-    {
-      id: "BK-103",
-      dateTime: "Sample Slot • 10:00 AM – 12:00 PM",
-      turf: "Big Turf (Turf 1)",
-      customer: "Sample Player 3",
-      phone: BUSINESS_CONTACT.phoneDisplay,
-      status: "Confirmed",
-      amount: 800,
-    },
-    {
-      id: "BK-104",
-      dateTime: "Sample Slot • 8:00 PM – 9:00 PM",
-      turf: "Small Turf (Turf 2)",
-      customer: "Sample Player 4",
-      phone: BUSINESS_CONTACT.phoneDisplay,
-      status: "Cancelled",
-      amount: 900,
-    },
-    {
-      id: "BK-105",
-      dateTime: "Sample Slot • 9:00 PM – 10:00 PM",
-      turf: "Big Turf (Turf 1)",
-      customer: "Sample Player 5",
-      phone: BUSINESS_CONTACT.phoneDisplay,
-      status: "Confirmed",
-      amount: 1200,
-    },
-  ]);
+const HOUR_SLOTS = Array.from({ length: 18 }, (_, i) => i + 6); // 6..23 (6 AM - 1 AM)
+const DURATION_OPTIONS = [
+  { minutes: 60, label: "1 Hour" },
+  { minutes: 120, label: "2 Hours" },
+  { minutes: 180, label: "3 Hours" },
+  { minutes: 240, label: "4 Hours" },
+];
 
-  const navItems = [
-    { name: "Dashboard", icon: LayoutDashboard },
-    { name: "Bookings", icon: CalendarCheck },
-    { name: "Turf Management", icon: Trophy },
-    { name: "Pricing", icon: DollarSign },
-    { name: "Maintenance", icon: Wrench },
-    { name: "Settings", icon: Settings },
-  ];
+function getOccupiedHourIndices(booking: BookingRecord): number[] {
+  const effectiveHours = Math.max(
+    1,
+    Math.ceil((booking.effective_playing_minutes || booking.selected_duration_minutes || 60) / 60)
+  );
+  const hours: number[] = [];
+  for (let i = 0; i < effectiveHours; i += 1) {
+    const h = booking.start_hour + i;
+    if (h < PRICING_CONFIG.closingHour24) {
+      hours.push(h);
+    }
+  }
+  return hours;
+}
 
-  const filteredBookings = bookings.filter(
-    (b) =>
-      b.customer.toLowerCase().includes(filterQuery.toLowerCase()) ||
-      b.turf.toLowerCase().includes(filterQuery.toLowerCase()) ||
-      b.id.toLowerCase().includes(filterQuery.toLowerCase())
+function formatTimestamp(iso: string | null): string {
+  if (!iso) return "—";
+  try {
+    return new Intl.DateTimeFormat("en-IN", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
+function StatusBadge({ status }: { status: BookingStatus }) {
+  if (status === "confirmed") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-sm bg-[#D4FF3A]/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-[#D4FF3A] ring-1 ring-[#D4FF3A]/40">
+        <CheckCircle2 className="h-3.5 w-3.5" />
+        Confirmed
+      </span>
+    );
+  }
+  if (status === "pending") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-sm bg-amber-400/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-400/40">
+        <Clock className="h-3.5 w-3.5" />
+        Pending
+      </span>
+    );
+  }
+  if (status === "rejected") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-sm bg-rose-500/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-rose-300 ring-1 ring-rose-500/40">
+        <XCircle className="h-3.5 w-3.5" />
+        Rejected
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-sm bg-white/10 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-[#A7B1BC] ring-1 ring-white/20">
+      <X className="h-3.5 w-3.5" />
+      Cancelled
+    </span>
+  );
+}
+
+export function AdminDashboardClient({
+  initialBookings,
+  adminEmail,
+}: AdminDashboardClientProps) {
+  const router = useRouter();
+  const [bookings, setBookings] = useState<BookingRecord[]>(initialBookings);
+  const [activeTab, setActiveTab] = useState<AdminTab>("bookings");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [turfFilter, setTurfFilter] = useState<"all" | TurfId>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [scheduleDate, setScheduleDate] = useState<string>(() => {
+    const firstActive = initialBookings.find(
+      (b) => b.status === "pending" || b.status === "confirmed"
+    );
+    return firstActive?.booking_date ?? initialBookings[0]?.booking_date ?? "";
+  });
+
+  const [selectedBookingId, setSelectedBookingId] = useState<number | null>(null);
+  const [actionReason, setActionReason] = useState("");
+  const [isRescheduleOpen, setIsRescheduleOpen] = useState(false);
+  const [rescheduleTurfId, setRescheduleTurfId] = useState<TurfId>("turf-1");
+  const [rescheduleDate, setRescheduleDate] = useState("");
+  const [rescheduleStartHour, setRescheduleStartHour] = useState(18);
+  const [rescheduleDuration, setRescheduleDuration] = useState(60);
+
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    type: "success" | "error";
+    text: string;
+    whatsappUrl?: string;
+    whatsappLabel?: string;
+  } | null>(null);
+
+  const [isRefreshing, startRefreshTransition] = useTransition();
+  const [isMutating, startMutationTransition] = useTransition();
+
+  const selectedBooking = useMemo(
+    () => bookings.find((b) => b.id === selectedBookingId) ?? null,
+    [bookings, selectedBookingId]
   );
 
+  // Count status totals
+  const statusCounts = useMemo(() => {
+    const counts = {
+      all: bookings.length,
+      pending: 0,
+      confirmed: 0,
+      rejected: 0,
+      cancelled: 0,
+      confirmedRevenue: 0,
+    };
+    for (const b of bookings) {
+      counts[b.status] += 1;
+      if (b.status === "confirmed" && typeof b.estimated_total === "number") {
+        counts.confirmedRevenue += b.estimated_total;
+      }
+    }
+    return counts;
+  }, [bookings]);
+
+  // Confirmed & Pending overlap index keyed by `${turf_id}::${booking_date}::${hour}`
+  const slotOccupancyMap = useMemo(() => {
+    const confirmedMap = new Map<string, BookingRecord>();
+    const pendingMap = new Map<string, BookingRecord[]>();
+
+    for (const b of bookings) {
+      const hours = getOccupiedHourIndices(b);
+      for (const h of hours) {
+        const key = `${b.turf_id}::${b.booking_date}::${h}`;
+        if (b.status === "confirmed") {
+          confirmedMap.set(key, b);
+        } else if (b.status === "pending") {
+          const existing = pendingMap.get(key) ?? [];
+          existing.push(b);
+          pendingMap.set(key, existing);
+        }
+      }
+    }
+
+    return { confirmedMap, pendingMap };
+  }, [bookings]);
+
+  function getConflictInfo(booking: BookingRecord): {
+    confirmedConflict: BookingRecord | null;
+    competingPendingCount: number;
+  } {
+    const hours = getOccupiedHourIndices(booking);
+    let confirmedConflict: BookingRecord | null = null;
+    const competingIds = new Set<number>();
+
+    for (const h of hours) {
+      const key = `${booking.turf_id}::${booking.booking_date}::${h}`;
+      const conf = slotOccupancyMap.confirmedMap.get(key);
+      if (conf && conf.id !== booking.id) {
+        confirmedConflict = conf;
+      }
+      const pendings = slotOccupancyMap.pendingMap.get(key) ?? [];
+      for (const p of pendings) {
+        if (p.id !== booking.id) competingIds.add(p.id);
+      }
+    }
+
+    return {
+      confirmedConflict,
+      competingPendingCount: competingIds.size,
+    };
+  }
+
+  const filteredBookings = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bookings.filter((b) => {
+      if (statusFilter !== "all" && b.status !== statusFilter) return false;
+      if (turfFilter !== "all" && b.turf_id !== turfFilter) return false;
+      if (q) {
+        const hay = [
+          b.reference_id,
+          b.customer_name,
+          b.customer_phone,
+          b.turf_name,
+          b.booking_date,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [bookings, statusFilter, turfFilter, searchQuery]);
+
+  const availableScheduleDates = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of bookings) {
+      set.add(b.booking_date);
+    }
+    return Array.from(set).sort();
+  }, [bookings]);
+
+  const effectiveScheduleDate = useMemo(() => {
+    if (scheduleDate) return scheduleDate;
+    return availableScheduleDates[0] ?? "";
+  }, [scheduleDate, availableScheduleDates]);
+
+  const rescheduleQuote = useMemo(() => {
+    if (!rescheduleDate) return null;
+    return calculateBookingQuote({
+      turfId: rescheduleTurfId,
+      dateIso: rescheduleDate,
+      startHour24: rescheduleStartHour,
+      selectedDurationMinutes: rescheduleDuration,
+    });
+  }, [
+    rescheduleTurfId,
+    rescheduleDate,
+    rescheduleStartHour,
+    rescheduleDuration,
+  ]);
+
+  function openDetailModal(booking: BookingRecord) {
+    setSelectedBookingId(booking.id);
+    setActionReason(booking.admin_notes ?? "");
+    setIsRescheduleOpen(false);
+    setRescheduleTurfId(booking.turf_id);
+    setRescheduleDate(booking.booking_date);
+    setRescheduleStartHour(booking.start_hour);
+    setRescheduleDuration(booking.selected_duration_minutes || 60);
+    setFeedbackBanner(null);
+  }
+
+  function closeDetailModal() {
+    setSelectedBookingId(null);
+    setIsRescheduleOpen(false);
+    setActionReason("");
+  }
+
+  function mergeUpdatedBooking(updated: BookingRecord) {
+    setBookings((prev) =>
+      prev.map((item) => (item.id === updated.id ? updated : item))
+    );
+  }
+
+  function handleRefresh() {
+    startRefreshTransition(async () => {
+      const res = await adminListBookingsAction();
+      if (res.ok && res.bookings) {
+        setBookings(res.bookings);
+        setFeedbackBanner({
+          type: "success",
+          text: `Synced ${res.bookings.length} booking records from Supabase.`,
+        });
+      } else {
+        setFeedbackBanner({
+          type: "error",
+          text: res.error || "Failed to refresh bookings.",
+        });
+      }
+    });
+  }
+
+  function handleConfirmBooking(booking: BookingRecord) {
+    setFeedbackBanner(null);
+    startMutationTransition(async () => {
+      const res = await adminConfirmBookingAction(booking.id);
+      if (!res.ok || !res.booking) {
+        setFeedbackBanner({
+          type: "error",
+          text:
+            res.error ||
+            "Could not confirm booking. Another confirmed booking may already occupy this slot.",
+        });
+        return;
+      }
+
+      mergeUpdatedBooking(res.booking);
+      const listRes = await adminListBookingsAction();
+      if (listRes.ok && listRes.bookings) {
+        setBookings(listRes.bookings);
+      }
+
+      const waUrl = buildAdminStatusWhatsAppUrl({
+        customerPhone: res.booking.customer_phone,
+        customerName: res.booking.customer_name,
+        referenceId: res.booking.reference_id,
+        turfName: res.booking.turf_name,
+        bookingDate: res.booking.booking_date,
+        startTime: res.booking.start_time,
+        endTime: res.booking.end_time,
+        playingDuration: res.booking.playing_duration_label,
+        estimatedTotal: res.booking.estimated_total,
+        action: "confirmed",
+      });
+
+      setFeedbackBanner({
+        type: "success",
+        text: `Booking #${res.booking.reference_id} is now CONFIRMED. Slots are locked on /booking.`,
+        whatsappUrl: waUrl,
+        whatsappLabel: "Send Confirmation via WhatsApp",
+      });
+    });
+  }
+
+  function handleRejectBooking(booking: BookingRecord) {
+    setFeedbackBanner(null);
+    startMutationTransition(async () => {
+      const res = await adminRejectBookingAction(booking.id, actionReason);
+      if (!res.ok || !res.booking) {
+        setFeedbackBanner({
+          type: "error",
+          text: res.error || "Failed to reject booking.",
+        });
+        return;
+      }
+
+      mergeUpdatedBooking(res.booking);
+      const listRes = await adminListBookingsAction();
+      if (listRes.ok && listRes.bookings) {
+        setBookings(listRes.bookings);
+      }
+
+      const waUrl = buildAdminStatusWhatsAppUrl({
+        customerPhone: res.booking.customer_phone,
+        customerName: res.booking.customer_name,
+        referenceId: res.booking.reference_id,
+        turfName: res.booking.turf_name,
+        bookingDate: res.booking.booking_date,
+        startTime: res.booking.start_time,
+        endTime: res.booking.end_time,
+        playingDuration: res.booking.playing_duration_label,
+        estimatedTotal: res.booking.estimated_total,
+        action: "rejected",
+        note: res.booking.admin_notes,
+      });
+
+      setFeedbackBanner({
+        type: "success",
+        text: `Booking #${res.booking.reference_id} marked REJECTED.`,
+        whatsappUrl: waUrl,
+        whatsappLabel: "Notify Customer via WhatsApp",
+      });
+    });
+  }
+
+  function handleCancelBooking(booking: BookingRecord) {
+    setFeedbackBanner(null);
+    startMutationTransition(async () => {
+      const res = await adminCancelBookingAction(booking.id, actionReason);
+      if (!res.ok || !res.booking) {
+        setFeedbackBanner({
+          type: "error",
+          text: res.error || "Failed to cancel booking.",
+        });
+        return;
+      }
+
+      mergeUpdatedBooking(res.booking);
+      const listRes = await adminListBookingsAction();
+      if (listRes.ok && listRes.bookings) {
+        setBookings(listRes.bookings);
+      }
+
+      const waUrl = buildAdminStatusWhatsAppUrl({
+        customerPhone: res.booking.customer_phone,
+        customerName: res.booking.customer_name,
+        referenceId: res.booking.reference_id,
+        turfName: res.booking.turf_name,
+        bookingDate: res.booking.booking_date,
+        startTime: res.booking.start_time,
+        endTime: res.booking.end_time,
+        playingDuration: res.booking.playing_duration_label,
+        estimatedTotal: res.booking.estimated_total,
+        action: "cancelled",
+        note: res.booking.admin_notes,
+      });
+
+      setFeedbackBanner({
+        type: "success",
+        text: `Booking #${res.booking.reference_id} marked CANCELLED and any slot locks released.`,
+        whatsappUrl: waUrl,
+        whatsappLabel: "Notify Customer via WhatsApp",
+      });
+    });
+  }
+
+  function handleRescheduleSubmit(booking: BookingRecord) {
+    setFeedbackBanner(null);
+    startMutationTransition(async () => {
+      const res = await adminRescheduleBookingAction({
+        bookingId: booking.id,
+        turfId: rescheduleTurfId,
+        bookingDate: rescheduleDate,
+        startHour: rescheduleStartHour,
+        durationMinutes: rescheduleDuration,
+      });
+
+      if (!res.ok || !res.booking) {
+        setFeedbackBanner({
+          type: "error",
+          text:
+            res.error ||
+            "Could not reschedule booking. Check for confirmed slot conflicts or closing hours.",
+        });
+        return;
+      }
+
+      mergeUpdatedBooking(res.booking);
+      const listRes = await adminListBookingsAction();
+      if (listRes.ok && listRes.bookings) {
+        setBookings(listRes.bookings);
+      }
+      setIsRescheduleOpen(false);
+
+      const waUrl = buildAdminStatusWhatsAppUrl({
+        customerPhone: res.booking.customer_phone,
+        customerName: res.booking.customer_name,
+        referenceId: res.booking.reference_id,
+        turfName: res.booking.turf_name,
+        bookingDate: res.booking.booking_date,
+        startTime: res.booking.start_time,
+        endTime: res.booking.end_time,
+        playingDuration: res.booking.playing_duration_label,
+        estimatedTotal: res.booking.estimated_total,
+        action: "rescheduled",
+      });
+
+      setFeedbackBanner({
+        type: "success",
+        text: `Booking #${res.booking.reference_id} rescheduled to ${res.booking.booking_date} (${res.booking.start_time} – ${res.booking.end_time}).`,
+        whatsappUrl: waUrl,
+        whatsappLabel: "Send Updated Slot via WhatsApp",
+      });
+    });
+  }
+
+  function handleSignOut() {
+    startMutationTransition(async () => {
+      await adminSignOutAction();
+      router.replace("/admin/login");
+      router.refresh();
+    });
+  }
+
+  const selectedConflicts = selectedBooking
+    ? getConflictInfo(selectedBooking)
+    : null;
+
   return (
-    <div className="flex min-h-screen bg-[#0D0D0D] text-[#F5F5F5] font-sans antialiased">
-      {/* Dark Sidebar */}
-      <aside className="w-64 shrink-0 border-r border-white/12 bg-[#0D0D0D] p-6 flex flex-col justify-between hidden md:flex">
-        <div>
-          <NexgenLogo size="sm" href="/" />
-
-          <nav className="mt-8 space-y-1.5">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.name;
-              return (
-                <button
-                  key={item.name}
-                  type="button"
-                  onClick={() => setActiveTab(item.name)}
-                  className={`flex w-full items-center gap-3 rounded-lg px-4 py-2.5 text-xs font-semibold uppercase tracking-wider transition-colors ${
-                    isActive
-                      ? "bg-[#D4FF3A] text-[#111111] font-bold"
-                      : "text-[#A3A3A3] hover:bg-[#262626] hover:text-[#F5F5F5]"
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                  <span>{item.name}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        <div className="pt-6 border-t border-white/12">
-          <Link
-            href="/"
-            className="flex items-center gap-3 text-xs font-semibold text-[#A3A3A3] hover:text-[#D4FF3A] transition-colors"
-          >
-            <LogOut className="h-4 w-4" />
-            <span>Return to Website</span>
-          </Link>
-        </div>
-      </aside>
-
-      {/* Main Admin Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar */}
-        <header className="h-16 border-b border-white/12 bg-[#0D0D0D]/95 backdrop-blur-md px-6 sm:px-8 flex items-center justify-between">
-          <div>
-            <h1 className="font-display text-xl font-bold uppercase tracking-wider text-[#F5F5F5]">
-              Dashboard
-            </h1>
-            <p className="text-xs text-[#A3A3A3]">Welcome back, Venue Admin</p>
+    <div className="min-h-screen bg-[#0D0D0D] text-[#F5F5F5] flex flex-col">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0D0D0D]/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-4">
+            <NexgenLogo size="sm" href="/" />
+            <div className="hidden h-6 w-px bg-white/15 sm:block" />
+            <div className="hidden sm:flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-[#D4FF3A]" />
+              <span className="font-display text-sm font-bold uppercase tracking-wider text-[#F5F5F5]">
+                Booking Operations Console
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-4">
-            <span className="text-xs text-[#A3A3A3] bg-[#262626] px-3 py-1.5 rounded-md border border-white/12">
-              IST Schedule Preview
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="hidden md:inline-flex items-center gap-1.5 rounded-sm border border-white/10 bg-[#262626] px-2.5 py-1.5 text-xs text-[#A7B1BC]">
+              <span className="h-2 w-2 rounded-full bg-[#D4FF3A]" />
+              {adminEmail}
             </span>
+
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={isRefreshing}
+              className="inline-flex items-center gap-1.5 rounded-sm border border-white/15 bg-[#262626] px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-[#F5F5F5] transition hover:border-[#D4FF3A]/50 hover:text-[#D4FF3A] disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+              />
+              Refresh
+            </button>
+
             <Link
               href="/booking"
-              target="_blank"
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#D4FF3A] hover:underline"
+              className="inline-flex items-center gap-1.5 rounded-sm border border-white/15 bg-[#262626] px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-[#F5F5F5] transition hover:border-white/30"
             >
-              <span>Live Site</span>
-              <ArrowUpRight className="h-3.5 w-3.5" />
+              Booking Page
+              <ExternalLink className="h-3.5 w-3.5" />
             </Link>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              disabled={isMutating}
+              className="inline-flex items-center gap-1.5 rounded-sm border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
           </div>
-        </header>
+        </div>
 
-        {/* Dashboard Content */}
-        <main className="p-6 sm:p-8 space-y-8 overflow-y-auto">
-          {/* Quick Metrics Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-xl border border-white/12 bg-[#262626] p-5">
-              <div className="flex items-center justify-between text-xs text-[#A3A3A3]">
-                <span>Sample Day Bookings</span>
-                <Clock className="h-4 w-4 text-[#D4FF3A]" />
-              </div>
-              <p className="mt-2 font-display text-3xl font-extrabold text-[#F5F5F5]">
-                5
-              </p>
-              <span className="text-[11px] text-[#D4FF3A] mt-1 block">
-                Preview count
+        {/* Sub Navigation Tabs */}
+        <div className="mx-auto flex max-w-7xl items-center gap-2 overflow-x-auto border-t border-white/10 px-4 py-2 sm:px-6 lg:px-8">
+          <button
+            type="button"
+            onClick={() => setActiveTab("bookings")}
+            className={`inline-flex items-center gap-2 rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "bookings"
+              ? "bg-[#D4FF3A] text-[#111111]"
+              : "text-[#A7B1BC] hover:bg-white/5 hover:text-[#F5F5F5]"
+              }`}
+          >
+            <ListChecks className="h-4 w-4" />
+            Requests & Bookings
+            {statusCounts.pending > 0 && (
+              <span
+                className={`rounded-sm px-1.5 py-0.5 text-[10px] font-extrabold ${activeTab === "bookings"
+                  ? "bg-[#111111] text-[#D4FF3A]"
+                  : "bg-amber-400/20 text-amber-300"
+                  }`}
+              >
+                {statusCounts.pending}
               </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("schedule")}
+            className={`inline-flex items-center gap-2 rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "schedule"
+              ? "bg-[#D4FF3A] text-[#111111]"
+              : "text-[#A7B1BC] hover:bg-white/5 hover:text-[#F5F5F5]"
+              }`}
+          >
+            <Calendar className="h-4 w-4" />
+            Daily Schedule View
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("pricing")}
+            className={`inline-flex items-center gap-2 rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "pricing"
+              ? "bg-[#D4FF3A] text-[#111111]"
+              : "text-[#A7B1BC] hover:bg-white/5 hover:text-[#F5F5F5]"
+              }`}
+          >
+            <LayoutGrid className="h-4 w-4" />
+            Turfs, Rates & Rules
+          </button>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        {/* Global Feedback Banner */}
+        {feedbackBanner && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-sm border p-4 text-sm ${feedbackBanner.type === "success"
+              ? "border-[#D4FF3A]/40 bg-[#D4FF3A]/10 text-[#F5F5F5]"
+              : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+              }`}
+          >
+            <div className="flex items-center gap-2.5">
+              {feedbackBanner.type === "success" ? (
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-[#D4FF3A]" />
+              ) : (
+                <AlertTriangle className="h-5 w-5 shrink-0 text-rose-400" />
+              )}
+              <span>{feedbackBanner.text}</span>
             </div>
 
-            <div className="rounded-xl border border-white/12 bg-[#262626] p-5">
-              <div className="flex items-center justify-between text-xs text-[#A3A3A3]">
-                <span>Estimated Revenue</span>
-                <TrendingUp className="h-4 w-4 text-[#D4FF3A]" />
-              </div>
-              <p className="mt-2 font-display text-3xl font-extrabold text-[#D4FF3A]">
-                ₹ 5,700
-              </p>
-              <span className="text-[11px] text-[#A3A3A3] mt-1 block">
-                Preview ledger total
-              </span>
-            </div>
-
-            <div className="rounded-xl border border-white/12 bg-[#262626] p-5">
-              <div className="flex items-center justify-between text-xs text-[#A3A3A3]">
-                <span>Active Turfs</span>
-                <CalendarCheck className="h-4 w-4 text-[#D4FF3A]" />
-              </div>
-              <p className="mt-2 font-display text-3xl font-extrabold text-[#F5F5F5]">
-                {TURFS.length}
-              </p>
-              <span className="text-[11px] text-[#A3A3A3] mt-1 block">
-                Independent schedules
-              </span>
-            </div>
-
-            <div className="rounded-xl border border-white/12 bg-[#262626] p-5">
-              <div className="flex items-center justify-between text-xs text-[#A3A3A3]">
-                <span>Desk Contact</span>
-                <CheckCircle2 className="h-4 w-4 text-[#D4FF3A]" />
-              </div>
-              <p className="mt-2 font-display text-xl font-extrabold text-[#F5F5F5]">
-                {BUSINESS_CONTACT.phoneDisplay}
-              </p>
-              <span className="text-[11px] text-[#A3A3A3] mt-1 block">
-                WhatsApp &amp; Voice
-              </span>
+            <div className="flex items-center gap-2">
+              {feedbackBanner.whatsappUrl && (
+                <a
+                  href={feedbackBanner.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-sm bg-[#D4FF3A] px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-[#111111] transition hover:brightness-95"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  {feedbackBanner.whatsappLabel || "Notify via WhatsApp"}
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setFeedbackBanner(null)}
+                aria-label="Dismiss banner"
+                className="rounded-sm p-1 text-[#A7B1BC] hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
           </div>
+        )}
 
-          {/* Quick Actions & Recent Bookings Grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Recent Bookings Table */}
-            <div className="lg:col-span-9 rounded-xl border border-white/12 bg-[#262626] p-6">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-white/12 pb-4">
-                <div>
-                  <h2 className="font-display text-xl font-bold uppercase text-[#F5F5F5]">
-                    Recent Bookings (Preview)
-                  </h2>
-                  <p className="text-xs text-[#A3A3A3]">
-                    Manage upcoming slot confirmations and match statuses
-                  </p>
+        {/* KPI Strip */}
+        <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="rounded-sm border border-white/10 bg-[#262626] p-4">
+            <div className="flex items-center justify-between text-xs uppercase tracking-wider text-[#A7B1BC]">
+              <span>Pending Review</span>
+              <Clock className="h-4 w-4 text-amber-300" />
+            </div>
+            <p className="mt-2 font-display text-3xl font-extrabold text-amber-300">
+              {statusCounts.pending}
+            </p>
+            <p className="mt-1 text-xs text-[#A7B1BC]">
+              Holds slot until approved/rejected (no auto-expiry)
+            </p>
+          </div>
+
+          <div className="rounded-sm border border-white/10 bg-[#262626] p-4">
+            <div className="flex items-center justify-between text-xs uppercase tracking-wider text-[#A7B1BC]">
+              <span>Confirmed Slots</span>
+              <CheckCircle2 className="h-4 w-4 text-[#D4FF3A]" />
+            </div>
+            <p className="mt-2 font-display text-3xl font-extrabold text-[#D4FF3A]">
+              {statusCounts.confirmed}
+            </p>
+            <p className="mt-1 text-xs text-[#A7B1BC]">
+              Locked on customer schedule
+            </p>
+          </div>
+
+          <div className="rounded-sm border border-white/10 bg-[#262626] p-4">
+            <div className="flex items-center justify-between text-xs uppercase tracking-wider text-[#A7B1BC]">
+              <span>Confirmed Est. Revenue</span>
+              <IndianRupee className="h-4 w-4 text-[#D4FF3A]" />
+            </div>
+            <p className="mt-2 font-display text-3xl font-extrabold text-[#F5F5F5]">
+              ₹{statusCounts.confirmedRevenue.toLocaleString("en-IN")}
+            </p>
+            <p className="mt-1 text-xs text-[#A7B1BC]">
+              Sum of confirmed booking totals
+            </p>
+          </div>
+
+          <div className="rounded-sm border border-white/10 bg-[#262626] p-4">
+            <div className="flex items-center justify-between text-xs uppercase tracking-wider text-[#A7B1BC]">
+              <span>Rejected / Cancelled</span>
+              <XCircle className="h-4 w-4 text-[#A7B1BC]" />
+            </div>
+            <p className="mt-2 font-display text-3xl font-extrabold text-[#F5F5F5]">
+              {statusCounts.rejected + statusCounts.cancelled}
+            </p>
+            <p className="mt-1 text-xs text-[#A7B1BC]">
+              {statusCounts.rejected} rejected • {statusCounts.cancelled} cancelled
+            </p>
+          </div>
+        </section>
+
+        {/* TAB 1: BOOKINGS LIST */}
+        {activeTab === "bookings" && (
+          <section className="space-y-4">
+            {/* Filters & Search */}
+            <div className="flex flex-col gap-3 rounded-sm border border-white/10 bg-[#262626] p-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "all", label: `All (${statusCounts.all})` },
+                    { id: "pending", label: `Pending (${statusCounts.pending})` },
+                    {
+                      id: "confirmed",
+                      label: `Confirmed (${statusCounts.confirmed})`,
+                    },
+                    {
+                      id: "rejected",
+                      label: `Rejected (${statusCounts.rejected})`,
+                    },
+                    {
+                      id: "cancelled",
+                      label: `Cancelled (${statusCounts.cancelled})`,
+                    },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`rounded-sm px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition ${statusFilter === tab.id
+                      ? "bg-[#D4FF3A] text-[#111111]"
+                      : "border border-white/10 bg-[#0D0D0D] text-[#A7B1BC] hover:text-[#F5F5F5]"
+                      }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <div className="relative">
+                  <Filter className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A7B1BC]" />
+                  <select
+                    aria-label="Filter by turf"
+                    value={turfFilter}
+                    onChange={(e) =>
+                      setTurfFilter(e.target.value as "all" | TurfId)
+                    }
+                    className="rounded-sm border border-white/15 bg-[#0D0D0D] py-2 pl-8 pr-8 text-xs font-medium text-[#F5F5F5] focus:border-[#D4FF3A] focus:outline-none"
+                  >
+                    <option value="all">All Turfs</option>
+                    <option value="turf-1">Turf 1 — Big Turf</option>
+                    <option value="turf-2">Turf 2 — Small Turf</option>
+                  </select>
                 </div>
 
-                <div className="relative w-full sm:w-64">
-                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#A3A3A3]" />
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A7B1BC]" />
                   <input
-                    type="text"
-                    value={filterQuery}
-                    onChange={(e) => setFilterQuery(e.target.value)}
-                    placeholder="Search bookings..."
-                    className="w-full rounded-lg border border-white/12 bg-[#0D0D0D] py-2 pl-9 pr-3 text-xs text-[#F5F5F5] placeholder:text-[#A3A3A3] focus:border-[#D4FF3A] focus:outline-none"
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search ref, name, phone..."
+                    className="w-full rounded-sm border border-white/15 bg-[#0D0D0D] py-2 pl-8 pr-3 text-xs text-[#F5F5F5] placeholder:text-[#A7B1BC]/60 focus:border-[#D4FF3A] focus:outline-none sm:w-64"
                   />
                 </div>
               </div>
+            </div>
 
-              {/* Table */}
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#0D0D0D] text-[#A3A3A3] uppercase font-bold tracking-wider">
-                    <tr>
-                      <th className="py-3 px-4">Date &amp; Time</th>
-                      <th className="py-3 px-4">Turf</th>
-                      <th className="py-3 px-4">Customer</th>
-                      <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-4 text-right">Amount</th>
-                      <th className="py-3 px-4 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/10">
-                    {filteredBookings.map((b) => (
-                      <tr key={b.id} className="hover:bg-[#0D0D0D]/40 transition-colors">
-                        <td className="py-3.5 px-4 font-semibold text-[#F5F5F5]">
-                          {b.dateTime}
-                        </td>
-                        <td className="py-3.5 px-4 text-[#A3A3A3]">{b.turf}</td>
-                        <td className="py-3.5 px-4">
-                          <span className="font-bold text-[#F5F5F5] block">{b.customer}</span>
-                          <span className="text-[10px] text-[#A3A3A3]">{b.phone}</span>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`inline-block px-2.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                              b.status === "Confirmed"
-                                ? "bg-[#D4FF3A]/20 text-[#D4FF3A] border border-[#D4FF3A]/40"
-                                : b.status === "Pending"
-                                ? "bg-amber-400/20 text-amber-300 border border-amber-400/30"
-                                : "bg-red-500/20 text-red-300 border border-red-500/30"
-                            }`}
-                          >
-                            {b.status}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-display text-sm font-bold text-[#D4FF3A]">
-                          ₹{b.amount}
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
+            {/* Bookings Table (Desktop) / Cards (Mobile) */}
+            {filteredBookings.length === 0 ? (
+              <div className="rounded-sm border border-white/10 bg-[#262626] px-6 py-12 text-center">
+                <p className="font-display text-lg font-bold uppercase text-[#F5F5F5]">
+                  No Matching Booking Requests
+                </p>
+                <p className="mt-1 text-sm text-[#A7B1BC]">
+                  Adjust your status filter, turf filter, or search query, or click Refresh.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="hidden overflow-hidden rounded-sm border border-white/10 bg-[#262626] lg:block">
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-white/10 bg-[#0D0D0D] text-[11px] font-bold uppercase tracking-wider text-[#A7B1BC]">
+                          <th className="px-4 py-3">Ref & Status</th>
+                          <th className="px-4 py-3">Customer</th>
+                          <th className="px-4 py-3">Turf & Slot</th>
+                          <th className="px-4 py-3">Pricing & Offer</th>
+                          <th className="px-4 py-3">Conflicts / Notes</th>
+                          <th className="px-4 py-3 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/10">
+                        {filteredBookings.map((booking) => {
+                          const { confirmedConflict, competingPendingCount } =
+                            getConflictInfo(booking);
+                          const waDigits = normalizeWhatsAppDigits(
+                            booking.customer_phone
+                          );
+                          const quickWaUrl = buildAdminStatusWhatsAppUrl({
+                            customerPhone: booking.customer_phone,
+                            customerName: booking.customer_name,
+                            referenceId: booking.reference_id,
+                            turfName: booking.turf_name,
+                            bookingDate: booking.booking_date,
+                            startTime: booking.start_time,
+                            endTime: booking.end_time,
+                            playingDuration: booking.playing_duration_label,
+                            estimatedTotal: booking.estimated_total,
+                            action:
+                              booking.status === "pending"
+                                ? "contact"
+                                : booking.status,
+                            note: booking.admin_notes,
+                          });
+
+                          return (
+                            <tr
+                              key={booking.id}
+                              className="transition hover:bg-white/[0.03]"
+                            >
+                              <td className="px-4 py-3.5 align-top">
+                                <div className="font-mono text-xs font-bold text-[#F5F5F5]">
+                                  #{booking.reference_id}
+                                </div>
+                                <div className="mt-1.5">
+                                  <StatusBadge status={booking.status} />
+                                </div>
+                                <div className="mt-1.5 text-[11px] text-[#A7B1BC]">
+                                  {formatTimestamp(booking.created_at)}
+                                </div>
+                              </td>
+
+                              <td className="px-4 py-3.5 align-top">
+                                <div className="font-semibold text-[#F5F5F5]">
+                                  {booking.customer_name}
+                                </div>
+                                <a
+                                  href={`tel:${waDigits}`}
+                                  className="mt-1 inline-flex items-center gap-1 text-xs text-[#A7B1BC] hover:text-[#D4FF3A]"
+                                >
+                                  <Phone className="h-3 w-3" />
+                                  {booking.customer_phone}
+                                </a>
+                                {booking.player_count && (
+                                  <div className="mt-1 inline-flex items-center gap-1 text-[11px] text-[#A7B1BC] ml-3">
+                                    <Users className="h-3 w-3" />
+                                    {booking.player_count}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="px-4 py-3.5 align-top">
+                                <div className="font-semibold text-[#F5F5F5]">
+                                  {booking.turf_name}
+                                </div>
+                                <div className="mt-1 text-xs font-medium text-[#F5F5F5]">
+                                  {booking.booking_date}
+                                </div>
+                                <div className="mt-0.5 text-xs text-[#A7B1BC]">
+                                  {booking.start_time} – {booking.end_time} (
+                                  {booking.playing_duration_label})
+                                </div>
+                              </td>
+
+                              <td className="px-4 py-3.5 align-top">
+                                <div className="font-display text-lg font-extrabold text-[#D4FF3A]">
+                                  {booking.estimated_total !== null
+                                    ? `₹${booking.estimated_total}`
+                                    : "TBD"}
+                                </div>
+                                <div className="text-[11px] uppercase tracking-wider text-[#A7B1BC]">
+                                  {booking.pricing_tier}
+                                  {booking.hourly_rate
+                                    ? ` • ₹${booking.hourly_rate}/hr`
+                                    : ""}
+                                </div>
+                                {booking.applied_offer && (
+                                  <span className="mt-1 inline-flex items-center gap-1 rounded-sm bg-[#D4FF3A]/10 px-2 py-0.5 text-[10px] font-bold uppercase text-[#D4FF3A]">
+                                    <Sparkles className="h-3 w-3" />
+                                    Morning Special
+                                  </span>
+                                )}
+                              </td>
+
+                              <td className="px-4 py-3.5 align-top text-xs">
+                                {booking.status === "pending" &&
+                                  confirmedConflict && (
+                                    <div className="mb-1 inline-flex items-center gap-1 rounded-sm bg-rose-500/15 px-2 py-1 text-[11px] font-semibold text-rose-300 ring-1 ring-rose-500/40">
+                                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                      Slot locked by #{confirmedConflict.reference_id}
+                                    </div>
+                                  )}
+                                {booking.status === "pending" &&
+                                  !confirmedConflict &&
+                                  competingPendingCount > 0 && (
+                                    <div className="mb-1 inline-flex items-center gap-1 rounded-sm bg-amber-400/15 px-2 py-1 text-[11px] font-semibold text-amber-300 ring-1 ring-amber-400/30">
+                                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                      {competingPendingCount} competing pending{" "}
+                                      {competingPendingCount === 1
+                                        ? "request"
+                                        : "requests"}
+                                    </div>
+                                  )}
+                                {booking.special_requests && (
+                                  <p className="line-clamp-2 max-w-xs text-[#A7B1BC]">
+                                    &ldquo;{booking.special_requests}&rdquo;
+                                  </p>
+                                )}
+                                {booking.admin_notes && (
+                                  <p className="mt-1 line-clamp-2 max-w-xs text-xs text-amber-200/90">
+                                    Admin: {booking.admin_notes}
+                                  </p>
+                                )}
+                              </td>
+
+                              <td className="px-4 py-3.5 align-top text-right">
+                                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                  {booking.status === "pending" && (
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        isMutating || Boolean(confirmedConflict)
+                                      }
+                                      onClick={() => handleConfirmBooking(booking)}
+                                      className="inline-flex items-center gap-1 rounded-sm bg-[#D4FF3A] px-2.5 py-1.5 text-xs font-bold uppercase tracking-wider text-[#111111] transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                      <CheckCircle2 className="h-3.5 w-3.5" />
+                                      Confirm
+                                    </button>
+                                  )}
+
+                                  <a
+                                    href={quickWaUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Contact / Notify Customer on WhatsApp"
+                                    className="inline-flex items-center gap-1 rounded-sm border border-white/15 bg-[#0D0D0D] px-2.5 py-1.5 text-xs font-semibold text-[#F5F5F5] transition hover:border-[#D4FF3A]/50 hover:text-[#D4FF3A]"
+                                  >
+                                    <MessageCircle className="h-3.5 w-3.5" />
+                                    WhatsApp
+                                  </a>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => openDetailModal(booking)}
+                                    className="inline-flex items-center gap-1 rounded-sm border border-white/15 bg-[#0D0D0D] px-2.5 py-1.5 text-xs font-semibold text-[#F5F5F5] transition hover:border-white/40"
+                                  >
+                                    Manage
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Mobile Cards */}
+                <div className="space-y-3 lg:hidden">
+                  {filteredBookings.map((booking) => {
+                    const { confirmedConflict, competingPendingCount } =
+                      getConflictInfo(booking);
+                    return (
+                      <div
+                        key={booking.id}
+                        className="rounded-sm border border-white/10 bg-[#262626] p-4 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-mono text-xs font-bold text-[#A7B1BC]">
+                              #{booking.reference_id}
+                            </div>
+                            <h3 className="mt-0.5 font-semibold text-[#F5F5F5]">
+                              {booking.customer_name}
+                            </h3>
+                            <p className="text-xs text-[#A7B1BC]">
+                              {booking.customer_phone}
+                            </p>
+                          </div>
+                          <StatusBadge status={booking.status} />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 rounded-sm bg-[#0D0D0D] p-3 text-xs">
+                          <div>
+                            <span className="text-[#A7B1BC]">Turf</span>
+                            <p className="font-semibold text-[#F5F5F5]">
+                              {booking.turf_name}
+                            </p>
+                          </div>
+                          <div>
+                            <span className="text-[#A7B1BC]">Total</span>
+                            <p className="font-bold text-[#D4FF3A]">
+                              ₹{booking.estimated_total ?? 0}
+                            </p>
+                          </div>
+                          <div className="col-span-2">
+                            <span className="text-[#A7B1BC]">Slot</span>
+                            <p className="font-semibold text-[#F5F5F5]">
+                              {booking.booking_date} • {booking.start_time} –{" "}
+                              {booking.end_time} ({booking.playing_duration_label})
+                            </p>
+                          </div>
+                        </div>
+
+                        {booking.status === "pending" && confirmedConflict && (
+                          <div className="flex items-center gap-1.5 rounded-sm bg-rose-500/15 px-2.5 py-1.5 text-xs text-rose-300">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            Overlaps confirmed #{confirmedConflict.reference_id}
+                          </div>
+                        )}
+                        {booking.status === "pending" &&
+                          !confirmedConflict &&
+                          competingPendingCount > 0 && (
+                            <div className="flex items-center gap-1.5 rounded-sm bg-amber-400/15 px-2.5 py-1.5 text-xs text-amber-300">
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                              {competingPendingCount} competing pending requests
+                            </div>
+                          )}
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {booking.status === "pending" && (
+                            <button
+                              type="button"
+                              disabled={isMutating || Boolean(confirmedConflict)}
+                              onClick={() => handleConfirmBooking(booking)}
+                              className="flex-1 rounded-sm bg-[#D4FF3A] px-3 py-2 text-xs font-bold uppercase tracking-wider text-[#111111] disabled:opacity-40"
+                            >
+                              Confirm Booking
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => {
-                              setBookings((prev) =>
-                                prev.map((item) =>
-                                  item.id === b.id
-                                    ? {
-                                        ...item,
-                                        status:
-                                          item.status === "Confirmed"
-                                            ? "Pending"
-                                            : "Confirmed",
-                                      }
-                                    : item
-                                )
-                              );
-                            }}
-                            className="rounded bg-[#0D0D0D] px-2.5 py-1 text-[11px] font-semibold text-[#F5F5F5] hover:bg-[#D4FF3A] hover:text-[#111111] transition-colors border border-white/12"
+                            onClick={() => openDetailModal(booking)}
+                            className="flex-1 rounded-sm border border-white/15 bg-[#0D0D0D] px-3 py-2 text-xs font-semibold uppercase tracking-wider text-[#F5F5F5]"
                           >
-                            Toggle Status
+                            Manage / Details
                           </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {/* TAB 2: SCHEDULE VIEW */}
+        {activeTab === "schedule" && (
+          <section className="space-y-4">
+            <div className="flex flex-col gap-3 rounded-sm border border-white/10 bg-[#262626] p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-display text-xl font-bold uppercase tracking-wide text-[#F5F5F5]">
+                  Daily Pitch Schedule
+                </h2>
+                <p className="text-xs text-[#A7B1BC]">
+                  Confirmed bookings lock public slot availability. Pending requests are shown for review.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="date"
+                  aria-label="Schedule date"
+                  value={effectiveScheduleDate}
+                  onChange={(e) => setScheduleDate(e.target.value)}
+                  className="rounded-sm border border-white/15 bg-[#0D0D0D] px-3 py-2 text-xs font-semibold text-[#F5F5F5] focus:border-[#D4FF3A] focus:outline-none"
+                />
+                {availableScheduleDates.slice(0, 5).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setScheduleDate(d)}
+                    className={`rounded-sm px-2.5 py-1.5 text-xs font-semibold transition ${effectiveScheduleDate === d
+                      ? "bg-[#D4FF3A] text-[#111111]"
+                      : "border border-white/10 bg-[#0D0D0D] text-[#A7B1BC] hover:text-white"
+                      }`}
+                  >
+                    {d}
+                  </button>
+                ))}
               </div>
             </div>
 
-            {/* Quick Actions Column */}
-            <div className="lg:col-span-3 rounded-xl border border-white/12 bg-[#262626] p-6 space-y-4">
-              <h2 className="font-display text-lg font-bold uppercase text-[#F5F5F5]">
-                Quick Actions
-              </h2>
+            {!effectiveScheduleDate ? (
+              <div className="rounded-sm border border-white/10 bg-[#262626] p-8 text-center text-sm text-[#A7B1BC]">
+                Select a date above to inspect hourly turf availability and pending requests.
+              </div>
+            ) : (
+              <div className="grid gap-6 lg:grid-cols-2">
+                {TURFS.map((turf) => (
+                  <div
+                    key={turf.id}
+                    className="rounded-sm border border-white/10 bg-[#262626] overflow-hidden"
+                  >
+                    <div className="border-b border-white/10 bg-[#0D0D0D] px-4 py-3 flex items-center justify-between">
+                      <div>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#D4FF3A]">
+                          {turf.code}
+                        </span>
+                        <h3 className="font-display text-lg font-bold uppercase text-[#F5F5F5]">
+                          {turf.name}
+                        </h3>
+                      </div>
+                      <span className="text-xs text-[#A7B1BC]">
+                        {effectiveScheduleDate}
+                      </span>
+                    </div>
 
-              <div className="space-y-2.5 text-xs font-semibold">
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-2 rounded-lg bg-[#0D0D0D] p-3 text-[#F5F5F5] hover:bg-[#D4FF3A] hover:text-[#111111] transition-colors border border-white/12"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>Add Unavailable Slot</span>
-                </button>
+                    <div className="divide-y divide-white/10">
+                      {HOUR_SLOTS.map((hour) => {
+                        const key = `${turf.id}::${effectiveScheduleDate}::${hour}`;
+                        const confirmed = slotOccupancyMap.confirmedMap.get(key);
+                        const pendings =
+                          slotOccupancyMap.pendingMap.get(key) ?? [];
 
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-2 rounded-lg bg-[#0D0D0D] p-3 text-[#F5F5F5] hover:bg-[#D4FF3A] hover:text-[#111111] transition-colors border border-white/12"
-                >
-                  <RefreshCw className="h-4 w-4" />
-                  <span>Update Hourly Prices</span>
-                </button>
+                        return (
+                          <div
+                            key={hour}
+                            className="flex items-start justify-between gap-3 px-4 py-2.5 text-xs"
+                          >
+                            <div className="w-24 shrink-0 pt-0.5 font-mono font-semibold text-[#A7B1BC]">
+                              {formatHour12(hour)}
+                            </div>
 
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-2 rounded-lg bg-[#0D0D0D] p-3 text-[#F5F5F5] hover:bg-[#D4FF3A] hover:text-[#111111] transition-colors border border-white/12"
-                >
-                  <Trophy className="h-4 w-4" />
-                  <span>Manage Turfs &amp; Photos</span>
-                </button>
+                            <div className="flex-1 space-y-1.5">
+                              {confirmed ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openDetailModal(confirmed)}
+                                  className="flex w-full items-center justify-between rounded-sm border border-[#D4FF3A]/40 bg-[#D4FF3A]/10 px-3 py-1.5 text-left transition hover:bg-[#D4FF3A]/20"
+                                >
+                                  <div>
+                                    <span className="font-bold text-[#D4FF3A]">
+                                      CONFIRMED #{confirmed.reference_id}
+                                    </span>
+                                    <span className="ml-2 text-[#F5F5F5]">
+                                      {confirmed.customer_name}
+                                    </span>
+                                  </div>
+                                  <span className="text-[11px] text-[#A7B1BC]">
+                                    {confirmed.playing_duration_label}
+                                  </span>
+                                </button>
+                              ) : pendings.length === 0 ? (
+                                <span className="inline-block py-1 text-[#A7B1BC]/60">
+                                  Available
+                                </span>
+                              ) : null}
 
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-2 rounded-lg bg-[#0D0D0D] p-3 text-[#F5F5F5] hover:bg-[#D4FF3A] hover:text-[#111111] transition-colors border border-white/12"
-                >
-                  <TrendingUp className="h-4 w-4" />
-                  <span>View Monthly Reports</span>
-                </button>
+                              {pendings.map((p) => (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() => openDetailModal(p)}
+                                  className="flex w-full items-center justify-between rounded-sm border border-amber-400/35 bg-amber-400/10 px-3 py-1.5 text-left transition hover:bg-amber-400/20"
+                                >
+                                  <div>
+                                    <span className="font-bold text-amber-300">
+                                      PENDING #{p.reference_id}
+                                    </span>
+                                    <span className="ml-2 text-[#F5F5F5]">
+                                      {p.customer_name}
+                                    </span>
+                                  </div>
+                                  <span className="text-[11px] text-amber-200/80">
+                                    Review
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 3: PRICING & RULES REFERENCE */}
+        {activeTab === "pricing" && (
+          <section className="grid gap-6 lg:grid-cols-2">
+            <div className="rounded-sm border border-white/10 bg-[#262626] p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <Tag className="h-4 w-4 text-[#D4FF3A]" />
+                <h2 className="font-display text-xl font-bold uppercase text-[#F5F5F5]">
+                  Active Tariff & Morning Special
+                </h2>
               </div>
 
-              <div className="mt-6 pt-6 border-t border-white/12">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#A3A3A3] block mb-2">
-                  Active Venues
-                </span>
-                <div className="space-y-2">
-                  {TURFS.map((t) => (
+              <div className="space-y-3 text-xs">
+                {TURFS.map((t) => {
+                  const rates = PRICING_CONFIG.turfRates[t.id];
+                  return (
                     <div
                       key={t.id}
-                      className="flex items-center justify-between rounded-lg bg-[#0D0D0D] p-3 border border-white/10 text-xs"
+                      className="rounded-sm border border-white/10 bg-[#0D0D0D] p-3.5"
                     >
-                      <span className="font-semibold text-[#F5F5F5]">
-                        {t.displayLabel}
-                      </span>
-                      <span className="text-[10px] text-[#D4FF3A] font-bold">ONLINE</span>
+                      <div className="flex items-center justify-between">
+                        <span className="font-display text-base font-bold uppercase text-[#F5F5F5]">
+                          {t.name} ({t.code})
+                        </span>
+                        <span className="text-[#A7B1BC]">{t.dimensionsLabel}</span>
+                      </div>
+                      <div className="mt-2 grid grid-cols-3 gap-2 text-[#A7B1BC]">
+                        <div>
+                          <div className="text-[10px] uppercase">Off-Peak</div>
+                          <div className="font-bold text-[#F5F5F5]">
+                            ₹{rates.weekdayOffPeak} / ₹{rates.weekendOffPeak}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase">Peak</div>
+                          <div className="font-bold text-[#F5F5F5]">
+                            ₹{rates.weekdayPeak} / ₹{rates.weekendPeak}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase">Night</div>
+                          <div className="font-bold text-[#F5F5F5]">
+                            ₹{rates.weekdayNight} / ₹{rates.weekendNight}
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                  ))}
+                  );
+                })}
+              </div>
+
+              <div className="rounded-sm border border-[#D4FF3A]/30 bg-[#D4FF3A]/10 p-3.5 text-xs">
+                <div className="font-bold uppercase tracking-wider text-[#D4FF3A]">
+                  {PRICING_CONFIG.morningOffer.badge} —{" "}
+                  {PRICING_CONFIG.morningOffer.scheduleLabel}
                 </div>
+                <p className="mt-1 text-[#F5F5F5]">
+                  {PRICING_CONFIG.morningOffer.description}
+                </p>
               </div>
             </div>
+
+            <div className="rounded-sm border border-white/10 bg-[#262626] p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-[#D4FF3A]" />
+                <h2 className="font-display text-xl font-bold uppercase text-[#F5F5F5]">
+                  Venue Rules & Dispatch Contact
+                </h2>
+              </div>
+
+              <div className="space-y-2.5">
+                {BOOKING_RULES.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className="rounded-sm border border-white/10 bg-[#0D0D0D] p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between font-bold text-[#F5F5F5]">
+                      <span>{rule.title}</span>
+                      <span className="text-[#D4FF3A]">{rule.summary}</span>
+                    </div>
+                    <p className="mt-1 text-[#A7B1BC]">{rule.detail}</p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="rounded-sm border border-white/10 bg-[#0D0D0D] p-3 text-xs text-[#A7B1BC]">
+                Booking Desk WhatsApp:{" "}
+                <span className="font-semibold text-[#F5F5F5]">
+                  {BUSINESS_CONTACT.phoneDisplay}
+                </span>
+              </div>
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* DETAIL / ACTION MODAL */}
+      {selectedBooking && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-booking-modal-title"
+        >
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-sm border border-white/15 bg-[#161616] p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-mono text-sm font-bold text-[#D4FF3A]">
+                    #{selectedBooking.reference_id}
+                  </span>
+                  <StatusBadge status={selectedBooking.status} />
+                </div>
+                <h2
+                  id="admin-booking-modal-title"
+                  className="mt-1.5 font-display text-2xl font-extrabold uppercase text-[#F5F5F5]"
+                >
+                  {selectedBooking.customer_name}
+                </h2>
+                <p className="text-xs text-[#A7B1BC]">
+                  Submitted: {formatTimestamp(selectedBooking.created_at)}
+                  {selectedBooking.confirmed_at
+                    ? ` • Confirmed: ${formatTimestamp(selectedBooking.confirmed_at)}`
+                    : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeDetailModal}
+                aria-label="Close booking details"
+                className="rounded-sm border border-white/10 p-1.5 text-[#A7B1BC] hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Conflict Alert inside Modal */}
+            {selectedBooking.status === "pending" &&
+              selectedConflicts?.confirmedConflict && (
+                <div className="rounded-sm border border-rose-500/40 bg-rose-500/15 p-3.5 text-xs text-rose-200 flex items-start gap-2.5">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+                  <div>
+                    <p className="font-bold uppercase tracking-wider text-rose-300">
+                      Confirmed Slot Conflict
+                    </p>
+                    <p className="mt-1">
+                      This request overlaps confirmed booking #
+                      {selectedConflicts.confirmedConflict.reference_id} (
+                      {selectedConflicts.confirmedConflict.customer_name}). Reject or reschedule this request before confirming.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+            {selectedBooking.status === "pending" &&
+              !selectedConflicts?.confirmedConflict &&
+              (selectedConflicts?.competingPendingCount ?? 0) > 0 && (
+                <div className="rounded-sm border border-amber-400/35 bg-amber-400/10 p-3.5 text-xs text-amber-200 flex items-start gap-2.5">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300 mt-0.5" />
+                  <div>
+                    <p className="font-bold uppercase tracking-wider text-amber-300">
+                      Competing Pending Requests
+                    </p>
+                    <p className="mt-1">
+                      There {selectedConflicts?.competingPendingCount === 1 ? "is" : "are"}{" "}
+                      {selectedConflicts?.competingPendingCount} other pending request(s) for overlapping hours. Confirming this booking will lock the slot.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+            {/* Structured Fields Grid */}
+            <div className="grid gap-3 rounded-sm border border-white/10 bg-[#0D0D0D] p-4 sm:grid-cols-2 text-xs">
+              <div>
+                <span className="text-[#A7B1BC]">Customer Phone</span>
+                <p className="mt-0.5 font-semibold text-[#F5F5F5]">
+                  {selectedBooking.customer_phone}
+                </p>
+              </div>
+              <div>
+                <span className="text-[#A7B1BC]">Players</span>
+                <p className="mt-0.5 font-semibold text-[#F5F5F5]">
+                  {selectedBooking.player_count || "Not specified"}
+                </p>
+              </div>
+              <div>
+                <span className="text-[#A7B1BC]">Turf</span>
+                <p className="mt-0.5 font-semibold text-[#F5F5F5]">
+                  {selectedBooking.turf_name}
+                </p>
+              </div>
+              <div>
+                <span className="text-[#A7B1BC]">Date & Time</span>
+                <p className="mt-0.5 font-semibold text-[#F5F5F5]">
+                  {selectedBooking.booking_date} • {selectedBooking.start_time} –{" "}
+                  {selectedBooking.end_time}
+                </p>
+              </div>
+              <div>
+                <span className="text-[#A7B1BC]">Playing Duration</span>
+                <p className="mt-0.5 font-semibold text-[#F5F5F5]">
+                  {selectedBooking.playing_duration_label}
+                </p>
+              </div>
+              <div>
+                <span className="text-[#A7B1BC]">Rate & Estimated Total</span>
+                <p className="mt-0.5 font-bold text-[#D4FF3A]">
+                  {selectedBooking.estimated_total !== null
+                    ? `₹${selectedBooking.estimated_total}`
+                    : "TBD"}{" "}
+                  <span className="font-normal text-[#A7B1BC]">
+                    ({selectedBooking.pricing_tier}
+                    {selectedBooking.hourly_rate
+                      ? ` • ₹${selectedBooking.hourly_rate}/hr`
+                      : ""}
+                    )
+                  </span>
+                </p>
+              </div>
+              {selectedBooking.applied_offer && (
+                <div className="sm:col-span-2">
+                  <span className="text-[#A7B1BC]">Applied Offer</span>
+                  <p className="mt-0.5 font-semibold text-[#D4FF3A]">
+                    {selectedBooking.applied_offer}
+                  </p>
+                </div>
+              )}
+              {selectedBooking.special_requests && (
+                <div className="sm:col-span-2">
+                  <span className="text-[#A7B1BC]">Customer Special Requests</span>
+                  <p className="mt-0.5 text-[#F5F5F5]">
+                    {selectedBooking.special_requests}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Admin Note Input */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="admin-action-note"
+                className="block text-xs font-semibold uppercase tracking-wider text-[#A7B1BC]"
+              >
+                Admin Note / Reason (included on Reject / Cancel)
+              </label>
+              <input
+                id="admin-action-note"
+                type="text"
+                value={actionReason}
+                onChange={(e) => setActionReason(e.target.value)}
+                placeholder="Optional note for customer or internal audit..."
+                className="w-full rounded-sm border border-white/15 bg-[#0D0D0D] px-3 py-2 text-xs text-[#F5F5F5] placeholder:text-[#A7B1BC]/50 focus:border-[#D4FF3A] focus:outline-none"
+              />
+            </div>
+
+            {/* Reschedule Drawer */}
+            {isRescheduleOpen && (
+              <div className="space-y-3 rounded-sm border border-[#D4FF3A]/30 bg-[#0D0D0D] p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold uppercase tracking-wider text-[#D4FF3A]">
+                    Reschedule Slot & Recalculate Quote
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setIsRescheduleOpen(false)}
+                    className="text-xs text-[#A7B1BC] hover:text-white"
+                  >
+                    Cancel Edit
+                  </button>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-[11px] uppercase text-[#A7B1BC] mb-1">
+                      Turf
+                    </label>
+                    <select
+                      value={rescheduleTurfId}
+                      onChange={(e) =>
+                        setRescheduleTurfId(e.target.value as TurfId)
+                      }
+                      className="w-full rounded-sm border border-white/15 bg-[#262626] px-2.5 py-2 text-xs text-[#F5F5F5]"
+                    >
+                      {TURFS.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] uppercase text-[#A7B1BC] mb-1">
+                      Booking Date
+                    </label>
+                    <input
+                      type="date"
+                      value={rescheduleDate}
+                      onChange={(e) => setRescheduleDate(e.target.value)}
+                      className="w-full rounded-sm border border-white/15 bg-[#262626] px-2.5 py-2 text-xs text-[#F5F5F5]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] uppercase text-[#A7B1BC] mb-1">
+                      Start Hour
+                    </label>
+                    <select
+                      value={rescheduleStartHour}
+                      onChange={(e) =>
+                        setRescheduleStartHour(Number(e.target.value))
+                      }
+                      className="w-full rounded-sm border border-white/15 bg-[#262626] px-2.5 py-2 text-xs text-[#F5F5F5]"
+                    >
+                      {HOUR_SLOTS.map((h) => (
+                        <option key={h} value={h}>
+                          {formatHour12(h)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] uppercase text-[#A7B1BC] mb-1">
+                      Selected Duration
+                    </label>
+                    <select
+                      value={rescheduleDuration}
+                      onChange={(e) =>
+                        setRescheduleDuration(Number(e.target.value))
+                      }
+                      className="w-full rounded-sm border border-white/15 bg-[#262626] px-2.5 py-2 text-xs text-[#F5F5F5]"
+                    >
+                      {DURATION_OPTIONS.map((opt) => (
+                        <option key={opt.minutes} value={opt.minutes}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {rescheduleQuote && (
+                  <div className="rounded-sm bg-[#262626] p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[#A7B1BC]">New Slot: </span>
+                      <span className="font-semibold text-[#F5F5F5]">
+                        {formatHour12(rescheduleStartHour)} –{" "}
+                        {rescheduleQuote.endTimeFormatted} (
+                        {rescheduleQuote.effectivePlayingLabel})
+                      </span>
+                      {!rescheduleQuote.isValidSlotWindow && (
+                        <span className="ml-2 font-semibold text-rose-400">
+                          Exceeds 12:00 AM closing time
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-bold text-[#D4FF3A]">
+                      Est. Total: ₹{rescheduleQuote.estimatedTotal}
+                    </span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={
+                    isMutating ||
+                    !rescheduleQuote?.isValidSlotWindow ||
+                    !rescheduleDate
+                  }
+                  onClick={() => handleRescheduleSubmit(selectedBooking)}
+                  className="w-full rounded-sm bg-[#D4FF3A] px-4 py-2 text-xs font-bold uppercase tracking-wider text-[#111111] transition hover:brightness-95 disabled:opacity-40"
+                >
+                  {isMutating ? "Saving..." : "Save Rescheduled Slot"}
+                </button>
+              </div>
+            )}
+
+            {/* Action Buttons Row */}
+            <div className="flex flex-wrap items-center gap-2.5 border-t border-white/10 pt-4">
+              {selectedBooking.status === "pending" && (
+                <button
+                  type="button"
+                  disabled={
+                    isMutating || Boolean(selectedConflicts?.confirmedConflict)
+                  }
+                  onClick={() => handleConfirmBooking(selectedBooking)}
+                  className="inline-flex items-center gap-1.5 rounded-sm bg-[#D4FF3A] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#111111] transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  Confirm Booking
+                </button>
+              )}
+
+              {selectedBooking.status === "pending" && (
+                <button
+                  type="button"
+                  disabled={isMutating}
+                  onClick={() => handleRejectBooking(selectedBooking)}
+                  className="inline-flex items-center gap-1.5 rounded-sm border border-rose-500/40 bg-rose-500/15 px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-40"
+                >
+                  <XCircle className="h-4 w-4" />
+                  Reject
+                </button>
+              )}
+
+              {(selectedBooking.status === "pending" ||
+                selectedBooking.status === "confirmed") && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isMutating}
+                      onClick={() => handleCancelBooking(selectedBooking)}
+                      className="inline-flex items-center gap-1.5 rounded-sm border border-white/20 bg-[#262626] px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#F5F5F5] transition hover:bg-white/10 disabled:opacity-40"
+                    >
+                      Cancel Booking
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsRescheduleOpen((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 rounded-sm border border-white/20 bg-[#262626] px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#F5F5F5] transition hover:border-[#D4FF3A]/50 hover:text-[#D4FF3A]"
+                    >
+                      <CalendarClock className="h-4 w-4" />
+                      Reschedule
+                    </button>
+                  </>
+                )}
+
+              <a
+                href={buildAdminStatusWhatsAppUrl({
+                  customerPhone: selectedBooking.customer_phone,
+                  customerName: selectedBooking.customer_name,
+                  referenceId: selectedBooking.reference_id,
+                  turfName: selectedBooking.turf_name,
+                  bookingDate: selectedBooking.booking_date,
+                  startTime: selectedBooking.start_time,
+                  endTime: selectedBooking.end_time,
+                  playingDuration: selectedBooking.playing_duration_label,
+                  estimatedTotal: selectedBooking.estimated_total,
+                  action:
+                    selectedBooking.status === "pending"
+                      ? "contact"
+                      : selectedBooking.status,
+                  note: actionReason || selectedBooking.admin_notes,
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ml-auto inline-flex items-center gap-1.5 rounded-sm border border-[#D4FF3A]/40 bg-[#D4FF3A]/10 px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#D4FF3A] transition hover:bg-[#D4FF3A]/20"
+              >
+                <MessageCircle className="h-4 w-4" />
+                Notify via WhatsApp
+              </a>
+            </div>
           </div>
-        </main>
-      </div>
+        </div>
+      )}
     </div>
   );
 }

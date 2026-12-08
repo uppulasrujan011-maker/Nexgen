@@ -111,7 +111,7 @@ export const TURFS: TurfSpec[] = [
       "Full Enclosure Nets",
       "Independent Schedule",
     ],
-    allowedDurationsMinutes: [60, 90, 120],
+    allowedDurationsMinutes: [60, 120, 180, 240],
     nextAvailableHint: "Open daily • 06:00 AM – 12:00 AM",
   },
   {
@@ -137,7 +137,7 @@ export const TURFS: TurfSpec[] = [
       "Full Enclosure Nets",
       "Independent Schedule",
     ],
-    allowedDurationsMinutes: [60, 90, 120],
+    allowedDurationsMinutes: [60, 120, 180, 240],
     nextAvailableHint: "Open daily • 06:00 AM – 12:00 AM",
   },
 ];

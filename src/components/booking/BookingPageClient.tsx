@@ -14,7 +14,6 @@ import {
   Info,
   MapPin,
   MessageCircle,
-  Moon,
   Phone,
   Sparkles,
   Sun,
@@ -24,19 +23,20 @@ import {
 import { NexgenLogo } from "@/components/brand/NexgenLogo";
 import { BUSINESS_CONTACT, TURFS } from "@/lib/config/site-data";
 import {
+  BOOKING_DURATION_OPTIONS,
+  BOOKING_RULES,
   PRICING_CONFIG,
   calculateBookingQuote,
+  formatDurationLabel,
   formatHour12,
   getDayRateTypeFromIso,
-  getTimeBandForHour,
 } from "@/lib/config/pricing";
 import {
-  fetchBookedSlotHours,
-  insertBookingRequest,
+  fetchSlotAvailability,
   isSupabaseConfigured,
+  submitBookingRequest,
 } from "@/lib/supabase/client";
 import { buildWhatsAppBookingRequestUrl } from "@/lib/whatsapp/links";
-import { RateTableAndRules } from "@/components/pricing/RateTableAndRules";
 import { TurfId } from "@/types/domain";
 
 /* ------------------------------------------------------------------ */
@@ -131,6 +131,16 @@ function formatCustomDateLabel(dateIso: string): string {
   }).format(parsed);
 }
 
+function getCurrentKolkataHour24(): number {
+  const hourStr = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    hour12: false,
+  }).format(new Date());
+  const parsed = Number(hourStr);
+  return Number.isNaN(parsed) ? 0 : parsed % 24;
+}
+
 const emptySubscribe = () => () => {};
 
 /* ------------------------------------------------------------------ */
@@ -155,31 +165,40 @@ export function BookingPageClient() {
     null
   );
 
-  // Supabase Booked Slots State
-  const [bookedHours, setBookedHours] = useState<number[]>([]);
+  // Live active slot hours from shared database (both pending + confirmed lock ranges)
+  const [pendingHours, setPendingHours] = useState<number[]>([]);
+  const [confirmedHours, setConfirmedHours] = useState<number[]>([]);
   const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
   const [slotSyncError, setSlotSyncError] = useState<string | null>(null);
+  const [durationNotice, setDurationNotice] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // Customer details
+  // Customer details + Honeypot spam trap
   const [customerName, setCustomerName] = useState<string>("");
   const [customerPhone, setCustomerPhone] = useState<string>("");
   const [playerCount, setPlayerCount] = useState<string>("");
   const [specialRequests, setSpecialRequests] = useState<string>("");
+  const [honeypotWebsite, setHoneypotWebsite] = useState<string>("");
   const [touchedFields, setTouchedFields] = useState<{
     name: boolean;
     phone: boolean;
   }>({ name: false, phone: false });
 
-  // WhatsApp Handoff UI
+  // Saved Pending Handoff Modal
   const [showHandoffModal, setShowHandoffModal] = useState<boolean>(false);
   const [generatedRefId, setGeneratedRefId] = useState<string>("");
-  const [savedToSupabase, setSavedToSupabase] = useState<boolean>(false);
+  const [savedWhatsAppUrl, setSavedWhatsAppUrl] = useState<string>("");
 
   const supabaseEnabled = isClient && isSupabaseConfigured();
 
   const activeDateIso = selectedDateIso || (days[0]?.iso ?? "");
+  const todayIso = days[0]?.iso ?? "";
+  const isTodaySelected = Boolean(todayIso && activeDateIso === todayIso);
+  const currentKolkataHour24 = useMemo(
+    () => (isClient ? getCurrentKolkataHour24() : 0),
+    [isClient]
+  );
   const activeDayOption = days.find((d) => d.iso === activeDateIso);
   const activeDateLabel =
     activeDayOption?.fullLabel ?? formatCustomDateLabel(activeDateIso);
@@ -188,7 +207,7 @@ export function BookingPageClient() {
 
   const selectedTurf = TURFS.find((t) => t.id === selectedTurfId) ?? null;
 
-  // Fetch booked slot hours from Supabase when turf + date changes
+  // Fetch active (Pending + Booked/Confirmed) slot hours independently per turf & date
   useEffect(() => {
     if (!selectedTurfId || !activeDateIso || !supabaseEnabled) return;
 
@@ -200,14 +219,16 @@ export function BookingPageClient() {
       }
     });
 
-    fetchBookedSlotHours(selectedTurfId, activeDateIso).then((res) => {
+    fetchSlotAvailability(selectedTurfId, activeDateIso).then((res) => {
       if (cancelled) return;
       setLoadingSlots(false);
       if (res.error) {
         setSlotSyncError(res.error);
-        setBookedHours([]);
+        setPendingHours([]);
+        setConfirmedHours([]);
       } else {
-        setBookedHours(res.bookedHours);
+        setPendingHours(res.pendingHours);
+        setConfirmedHours(res.confirmedHours);
       }
     });
 
@@ -217,9 +238,9 @@ export function BookingPageClient() {
     };
   }, [selectedTurfId, activeDateIso, supabaseEnabled]);
 
-  const effectiveBookedHours = selectedTurfId ? bookedHours : [];
+  const effectivePendingHours = selectedTurfId ? pendingHours : [];
+  const effectiveConfirmedHours = selectedTurfId ? confirmedHours : [];
 
-  // Dynamic calculation via centralized pricing module
   const quote = useMemo(() => {
     if (!selectedTurfId || !activeDateIso || selectedStartHour === null) {
       return null;
@@ -232,31 +253,50 @@ export function BookingPageClient() {
     });
   }, [selectedTurfId, activeDateIso, selectedStartHour, durationMinutes]);
 
-  // Helper to check if a start hour overlaps any booked hour
-  const checkSlotOverlapsBooked = (
+  const getWindowConflict = (
     startHr: number,
     playingMinutes: number
-  ): boolean => {
+  ): {
+    overlapsConfirmed: boolean;
+    overlapsPending: boolean;
+    isStartConfirmed: boolean;
+    isStartPending: boolean;
+  } => {
     const hoursNeeded = Math.max(1, Math.ceil(playingMinutes / 60));
+    let overlapsConfirmed = false;
+    let overlapsPending = false;
+
     for (let offset = 0; offset < hoursNeeded; offset++) {
-      if (effectiveBookedHours.includes(startHr + offset)) {
-        return true;
-      }
+      const hr = startHr + offset;
+      if (effectiveConfirmedHours.includes(hr)) overlapsConfirmed = true;
+      if (effectivePendingHours.includes(hr)) overlapsPending = true;
     }
-    return false;
+
+    return {
+      overlapsConfirmed,
+      overlapsPending,
+      isStartConfirmed: effectiveConfirmedHours.includes(startHr),
+      isStartPending: effectivePendingHours.includes(startHr),
+    };
   };
 
-  // Validation checks
   const cleanedDigits = customerPhone.replace(/\D/g, "");
   const isNameValid = customerName.trim().length >= 2;
   const isPhoneValid = cleanedDigits.length >= 10 && cleanedDigits.length <= 15;
-  const isSlotValid = quote
-    ? quote.isValidSlotWindow &&
-      !checkSlotOverlapsBooked(
-        selectedStartHour!,
-        quote.effectivePlayingMinutes
-      )
-    : false;
+  const slotConflictForSelected =
+    quote && selectedStartHour !== null
+      ? getWindowConflict(selectedStartHour, quote.effectivePlayingMinutes)
+      : null;
+
+  const isSlotValid = Boolean(
+    quote &&
+      selectedStartHour !== null &&
+      quote.isValidSlotWindow &&
+      !selectedTurf?.isMaintenanceMode &&
+      !(isTodaySelected && selectedStartHour < currentKolkataHour24) &&
+      !slotConflictForSelected?.overlapsConfirmed &&
+      !slotConflictForSelected?.overlapsPending
+  );
 
   const isFormComplete = Boolean(
     selectedTurf &&
@@ -280,6 +320,7 @@ export function BookingPageClient() {
   const handleDurationChange = (newDuration: number) => {
     setDurationMinutes(newDuration);
     setSubmitError(null);
+    setDurationNotice(null);
     if (selectedStartHour !== null) {
       const targetTurfId = selectedTurfId ?? "turf-1";
       const previewQuote = calculateBookingQuote({
@@ -288,14 +329,21 @@ export function BookingPageClient() {
         startHour24: selectedStartHour,
         selectedDurationMinutes: newDuration,
       });
+      const conflict = getWindowConflict(
+        selectedStartHour,
+        previewQuote.effectivePlayingMinutes
+      );
       if (
         !previewQuote.isValidSlotWindow ||
-        checkSlotOverlapsBooked(
-          selectedStartHour,
-          previewQuote.effectivePlayingMinutes
-        )
+        conflict.overlapsConfirmed ||
+        conflict.overlapsPending
       ) {
         setSelectedStartHour(null);
+        setDurationNotice(
+          !previewQuote.isValidSlotWindow
+            ? "Your previous starting time was cleared because that duration extends past 12:00 AM."
+            : "Your previous starting time was cleared because the new duration overlaps a pending or booked slot."
+        );
       }
     }
   };
@@ -303,15 +351,24 @@ export function BookingPageClient() {
   const handleTurfSelect = (turfId: TurfId) => {
     setSelectedTurfId(turfId);
     setSelectedStartHour(null);
+    setDurationNotice(null);
     setSubmitError(null);
   };
 
   const handleDateSelect = (dateIso: string) => {
     setSelectedDateIso(dateIso);
     setSelectedStartHour(null);
+    setDurationNotice(null);
     setSubmitError(null);
   };
 
+  /**
+   * Required workflow:
+   * 1. Validate inputs
+   * 2. Save PENDING request to Supabase via POST /api/bookings
+   * 3. ONLY IF DB save succeeds -> build WhatsApp URL with reference ID, open WhatsApp, show pending instructions
+   * 4. If DB save fails -> show clear error and never open WhatsApp or show false success
+   */
   const handleRequestBooking = async () => {
     setTouchedFields({ name: true, phone: true });
     setSubmitError(null);
@@ -325,62 +382,58 @@ export function BookingPageClient() {
       return;
     }
 
-    const refId = `NX-${Math.floor(1000 + Math.random() * 9000)}`;
-    setGeneratedRefId(refId);
-    setIsSubmitting(true);
-
-    let saved = false;
-    if (supabaseEnabled) {
-      const insertRes = await insertBookingRequest({
-        reference_id: refId,
-        turf_id: selectedTurf.id,
-        booking_date: activeDateIso,
-        start_hour: selectedStartHour,
-        selected_duration_minutes: durationMinutes,
-        effective_playing_minutes: quote.effectivePlayingMinutes,
-        customer_name: customerName.trim(),
-        customer_phone: customerPhone.trim(),
-        player_count: playerCount.trim() || null,
-        special_requests: specialRequests.trim() || null,
-        pricing_tier: quote.dayRateType,
-        applied_offer: quote.appliedOfferTitle,
-        estimated_total: quote.estimatedTotal,
-      });
-
-      if (!insertRes.ok) {
-        setIsSubmitting(false);
-        setSubmitError(
-          insertRes.error ?? "Unable to reserve slot right now. Please try again."
-        );
-        if (insertRes.conflict) {
-          const refreshed = await fetchBookedSlotHours(
-            selectedTurf.id,
-            activeDateIso
-          );
-          setBookedHours(refreshed.bookedHours);
-          setSelectedStartHour(null);
-        }
-        return;
-      }
-
-      saved = true;
-      // Immediately mark the booked hours locally as well
-      const hoursNeeded = Math.max(
-        1,
-        Math.ceil(quote.effectivePlayingMinutes / 60)
+    if (!supabaseEnabled) {
+      setSubmitError(
+        "Booking database is not configured. Please check environment setup or call Nexgen directly."
       );
-      const newlyBooked = Array.from(
-        { length: hoursNeeded },
-        (_, i) => selectedStartHour + i
-      );
-      setBookedHours((prev) => Array.from(new Set([...prev, ...newlyBooked])));
+      return;
     }
 
-    setSavedToSupabase(saved);
+    setIsSubmitting(true);
+
+    const result = await submitBookingRequest({
+      turfId: selectedTurf.id,
+      bookingDate: activeDateIso,
+      startHour: selectedStartHour,
+      durationMinutes,
+      customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
+      playerCount: playerCount.trim() || undefined,
+      specialRequests: specialRequests.trim() || undefined,
+      website: honeypotWebsite,
+    });
+
     setIsSubmitting(false);
 
-    const url = buildWhatsAppBookingRequestUrl({
-      referenceId: refId,
+    if (!result.ok || !result.referenceId) {
+      setSubmitError(
+        result.error ||
+          "Could not save your booking request. Please try again or call Nexgen."
+      );
+      if (result.conflict) {
+        const refreshed = await fetchSlotAvailability(
+          selectedTurf.id,
+          activeDateIso
+        );
+        setPendingHours(refreshed.pendingHours);
+        setConfirmedHours(refreshed.confirmedHours);
+        setSelectedStartHour(null);
+      }
+      return;
+    }
+
+    // DB save succeeded with PENDING status & temporarily locked slots -> refresh availability & open WhatsApp
+    const refreshedAfterSave = await fetchSlotAvailability(
+      selectedTurf.id,
+      activeDateIso
+    );
+    setPendingHours(refreshedAfterSave.pendingHours);
+    setConfirmedHours(refreshedAfterSave.confirmedHours);
+    setSelectedStartHour(null);
+
+    // DB save succeeded with PENDING status -> build WhatsApp link & open
+    const whatsappUrl = buildWhatsAppBookingRequestUrl({
+      referenceId: result.referenceId,
       turfName: selectedTurf.name,
       turfCode: selectedTurf.code === "TURF 1" ? "Turf 1" : "Turf 2",
       dateLabel: activeDateLabel,
@@ -399,14 +452,18 @@ export function BookingPageClient() {
       estimatedTotal: quote.estimatedTotal,
     });
 
-    window.open(url, "_blank", "noopener,noreferrer");
+    setGeneratedRefId(result.referenceId);
+    setSavedWhatsAppUrl(whatsappUrl);
     setShowHandoffModal(true);
+
+    // Attempt to open WhatsApp directly (fallback link inside modal ensures iOS Safari works too)
+    window.open(whatsappUrl, "_blank", "noopener,noreferrer");
   };
 
   const { morningOffer } = PRICING_CONFIG;
 
   return (
-    <div className="min-h-screen w-full bg-[#0D0D0D] text-[#F5F5F5] font-sans antialiased pb-28 lg:pb-16 selection:bg-[#D4FF3A] selection:text-[#111111]">
+    <div className="min-h-screen w-full overflow-x-hidden bg-[#0D0D0D] text-[#F5F5F5] font-sans antialiased pb-28 lg:pb-16 selection:bg-[#D4FF3A] selection:text-[#111111]">
       {/* ============================================================ */}
       {/* A. COMPACT BOOKING HEADER                                    */}
       {/* ============================================================ */}
@@ -462,15 +519,15 @@ export function BookingPageClient() {
         <div className="border-b border-white/12 pb-6 flex flex-col md:flex-row md:items-end md:justify-between gap-3">
           <div>
             <span className="text-xs font-bold uppercase tracking-widest text-[#D4FF3A]">
-              NEXGEN BOX CRICKET • SLOT RESERVATION
+              NEXGEN BOX CRICKET • SLOT REQUEST DESK
             </span>
             <h1 className="mt-1 font-display text-4xl sm:text-5xl lg:text-6xl font-extrabold uppercase tracking-tight text-[#F5F5F5]">
               BOOK YOUR TURF.
             </h1>
           </div>
           <p className="max-w-md text-xs sm:text-sm text-[#A3A3A3] leading-relaxed">
-            Choose your turf, select an available hourly slot from 6 AM to 12 AM,
-            and confirm via WhatsApp.
+            Submit your booking request online and send it via WhatsApp. Requests
+            remain PENDING until approved by Nexgen Admin.
           </p>
         </div>
 
@@ -506,7 +563,6 @@ export function BookingPageClient() {
                   </p>
                 </div>
 
-                {/* Official Offer Rate Strip */}
                 <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div className="rounded-lg border border-white/12 bg-[#0D0D0D] p-3">
                     <span className="text-[10px] uppercase tracking-wider text-[#A3A3A3] block">
@@ -576,7 +632,6 @@ export function BookingPageClient() {
         {/* MAIN TWO-COLUMN BOOKING WORKSPACE (65% LEFT / 35% STICKY)   */}
         {/* ============================================================ */}
         <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* LEFT 65% */}
           <div className="lg:col-span-8 space-y-8">
             {/* C. 01 — CHOOSE YOUR TURF */}
             <section className="rounded-xl border border-white/12 bg-[#141414] p-5 sm:p-8">
@@ -697,7 +752,7 @@ export function BookingPageClient() {
                             }`}
                           >
                             <span className="text-[10px] font-bold uppercase tracking-wider text-[#A3A3A3] block">
-                              Weekday Day
+                              Mon – Fri (Weekday)
                             </span>
                             <span className="font-display text-xl font-extrabold text-[#F5F5F5]">
                               ₹{turf.hourlyRates.weekdayOffPeak}
@@ -714,7 +769,7 @@ export function BookingPageClient() {
                             }`}
                           >
                             <span className="text-[10px] font-bold uppercase tracking-wider text-[#A3A3A3] block">
-                              Weekend Day
+                              Sat – Sun (Weekend)
                             </span>
                             <span className="font-display text-xl font-extrabold text-[#F5F5F5]">
                               ₹{turf.hourlyRates.weekendOffPeak}
@@ -729,7 +784,7 @@ export function BookingPageClient() {
                       <div className="mt-5 pt-4 border-t border-white/12 flex items-center justify-between">
                         <div>
                           <span className="text-[10px] uppercase tracking-wider text-[#A3A3A3] block">
-                            {isWeekendSelected ? "Weekend Off-Peak" : "Weekday Off-Peak"}
+                            {isWeekendSelected ? "Weekend Rate" : "Weekday Rate"}
                           </span>
                           <span className="font-display text-2xl font-extrabold text-[#D4FF3A] tabular-nums">
                             ₹{activeDateRate}
@@ -763,8 +818,9 @@ export function BookingPageClient() {
                     02 — PICK YOUR MATCH TIME
                   </h2>
                   <p className="text-xs text-[#A3A3A3] mt-0.5">
-                    Select a date, match duration, and open hourly slot from 6 AM
-                    to 12 AM.
+                    Select a date, duration (1–4 hours), and an available starting
+                    time between 6:00 AM and 12:00 AM. Pending and Booked ranges
+                    are unavailable.
                   </p>
                 </div>
                 <span
@@ -851,56 +907,71 @@ export function BookingPageClient() {
                 </div>
               </div>
 
-              {/* Duration Selector */}
+              {/* Duration Selector — Large Touch-Friendly 1–4 Hour Buttons */}
               <div className="mt-7 pt-6 border-t border-white/12">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3.5">
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#F5F5F5]">
                     <Clock className="h-4 w-4 text-[#D4FF3A]" />
-                    <span>Booking Duration</span>
+                    <span>Step B — Select Playing Duration</span>
                   </div>
                   {morningOffer.isActive && (
                     <span className="text-[11px] text-[#D4FF3A]">
-                      9 AM – 3 PM starts include 2 hours play at the 1-hour rate
+                      9 AM – 3 PM: Book 1 Hr, Play 2 Hrs at 1-Hr Rate
                     </span>
                   )}
                 </div>
 
-                <div className="grid grid-cols-3 gap-3 max-w-lg">
-                  {(selectedTurf?.allowedDurationsMinutes ?? [60, 90, 120]).map(
-                    (mins) => {
-                      const isSelected = durationMinutes === mins;
-                      const label =
-                        mins === 60
-                          ? "1 Hour"
-                          : mins === 90
-                          ? "1.5 Hours"
-                          : "2 Hours";
-                      return (
-                        <button
-                          key={mins}
-                          type="button"
-                          onClick={() => handleDurationChange(mins)}
-                          className={`rounded-lg py-3 px-3 text-center transition-colors ${
-                            isSelected
-                              ? "bg-[#D4FF3A] text-[#111111] font-bold"
-                              : "bg-[#262626] text-[#F5F5F5] border border-white/12 hover:border-white/30"
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {(
+                    selectedTurf?.allowedDurationsMinutes ??
+                    BOOKING_DURATION_OPTIONS.map((d) => d.minutes)
+                  ).map((mins) => {
+                    const isSelected = durationMinutes === mins;
+                    const label = formatDurationLabel(mins);
+                    const previewHourly = selectedTurf
+                      ? isWeekendSelected
+                        ? selectedTurf.hourlyRates.weekendOffPeak
+                        : selectedTurf.hourlyRates.weekdayOffPeak
+                      : null;
+                    const baseEstimate = previewHourly
+                      ? Math.round((previewHourly * mins) / 60)
+                      : null;
+
+                    return (
+                      <button
+                        key={mins}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => handleDurationChange(mins)}
+                        className={`min-h-[76px] rounded-xl py-3.5 px-4 text-center transition-all duration-150 ${
+                          isSelected
+                            ? "bg-[#D4FF3A] text-[#111111] font-bold ring-2 ring-[#D4FF3A] shadow-lg shadow-[#D4FF3A]/15"
+                            : "bg-[#262626] text-[#F5F5F5] border border-white/12 hover:border-[#D4FF3A]/60"
+                        }`}
+                      >
+                        <span className="block font-display text-xl sm:text-2xl font-extrabold leading-tight">
+                          {label}
+                        </span>
+                        <span
+                          className={`mt-1 block text-xs font-semibold tabular-nums ${
+                            isSelected ? "text-[#111111]/85" : "text-[#D4FF3A]"
                           }`}
                         >
-                          <span className="block font-display text-lg font-bold">
-                            {label}
-                          </span>
-                          <span
-                            className={`block text-[10px] uppercase mt-0.5 ${
-                              isSelected ? "text-[#111111]" : "text-[#A3A3A3]"
-                            }`}
-                          >
-                            {mins} mins
-                          </span>
-                        </button>
-                      );
-                    }
-                  )}
+                          {baseEstimate !== null
+                            ? `₹${baseEstimate.toLocaleString("en-IN")}`
+                            : `${mins / 60} ${mins === 60 ? "hr" : "hrs"}`}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
+
+                {durationNotice && (
+                  <p className="mt-3 flex items-center gap-2 rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-amber-300" />
+                    <span>{durationNotice}</span>
+                  </p>
+                )}
               </div>
 
               {/* Hourly Slot Grid (6 AM – 12 AM) */}
@@ -908,53 +979,67 @@ export function BookingPageClient() {
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#F5F5F5]">
                     <Clock className="h-4 w-4 text-[#D4FF3A]" />
-                    <span>Hourly Time Slots (6:00 AM – 12:00 AM)</span>
+                    <span>Step C — Select Starting Time (6:00 AM – 12:00 AM)</span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#A3A3A3]">
                     <span className="inline-flex items-center gap-1.5">
                       <span className="h-2.5 w-2.5 rounded-full bg-[#D4FF3A]" />
-                      Selected
+                      Available / Selected
                     </span>
                     <span className="inline-flex items-center gap-1.5">
-                      <span className="h-2.5 w-2.5 rounded-full bg-[#3A3A3A] border border-white/15" />
-                      Booked (Unavailable)
+                      <span className="h-2.5 w-2.5 rounded-full bg-amber-400/80" />
+                      Pending
                     </span>
                     <span className="inline-flex items-center gap-1.5">
-                      <Sun className="h-3 w-3 text-[#D4FF3A]" />
-                      Morning Offer
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#3A3A3A] border border-white/25" />
+                      Booked
                     </span>
                     <span className="inline-flex items-center gap-1.5">
-                      <Moon className="h-3 w-3 text-[#A3A3A3]" />
-                      Peak / Night
+                      <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+                      Closed / Maintenance
                     </span>
                   </div>
                 </div>
 
-                {/* Supabase Live Slot Status Bar */}
+                {/* Live Availability Sync Banner */}
                 <div className="mb-4 flex items-center justify-between gap-3 rounded-lg bg-[#0D0D0D] px-3.5 py-2.5 border border-white/10 text-xs">
                   <div className="flex items-center gap-2 text-[#A3A3A3]">
-                    <Database className="h-3.5 w-3.5 text-[#D4FF3A]" />
+                    <Database className="h-3.5 w-3.5 shrink-0 text-[#D4FF3A]" />
                     {!selectedTurf ? (
-                      <span>Select a turf above to load booked slots for {activeDateLabel}.</span>
-                    ) : !supabaseEnabled ? (
                       <span>
-                        Supabase slot storage ready — add{" "}
-                        <code className="text-[#F5F5F5]">NEXT_PUBLIC_SUPABASE_URL</code> &amp;{" "}
-                        <code className="text-[#F5F5F5]">NEXT_PUBLIC_SUPABASE_ANON_KEY</code>{" "}
-                        in <code className="text-[#F5F5F5]">.env.local</code> to activate live slot blocking.
+                        Select Big Turf or Small Turf above to check live
+                        availability for {activeDateLabel}.
+                      </span>
+                    ) : !supabaseEnabled ? (
+                      <span className="text-amber-300">
+                        Demo / Request Mode: Shared database availability is not
+                        configured yet. Live conflicts cannot be verified until
+                        Supabase is connected.
                       </span>
                     ) : loadingSlots ? (
-                      <span>Checking booked slots for {selectedTurf.name}...</span>
+                      <span>
+                        Checking live availability for {selectedTurf.name}...
+                      </span>
                     ) : slotSyncError ? (
                       <span className="text-red-400">
-                        Could not sync slots ({slotSyncError}).
+                        Live availability check failed ({slotSyncError}). Request
+                        mode only — contact {BUSINESS_CONTACT.phoneDisplay} to
+                        confirm.
                       </span>
                     ) : (
                       <span>
-                        Synced with Supabase for {selectedTurf.name} on {activeDateLabel} •{" "}
+                        Live availability for{" "}
                         <strong className="text-[#F5F5F5]">
-                          {effectiveBookedHours.length} booked hour(s)
+                          {selectedTurf.name}
+                        </strong>{" "}
+                        on {activeDateLabel} •{" "}
+                        <strong className="text-amber-300">
+                          {effectivePendingHours.length} pending
+                        </strong>{" "}
+                        •{" "}
+                        <strong className="text-[#F5F5F5]">
+                          {effectiveConfirmedHours.length} booked
                         </strong>
                       </span>
                     )}
@@ -964,42 +1049,92 @@ export function BookingPageClient() {
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
                   {SLOT_START_HOURS.map((hr) => {
                     const isSelected = selectedStartHour === hr;
-                    const isMorningSlot =
+                    const isMorningOfferHour =
+                      morningOffer.isActive &&
                       hr >= morningOffer.startHour24 &&
-                      hr < morningOffer.endHour24;
-                    const timeBand = getTimeBandForHour(hr);
+                      hr < morningOffer.endHour24 &&
+                      morningOffer.eligibleSelectedDurationsMinutes.includes(
+                        durationMinutes
+                      );
 
-                    const effectiveMinsIfChosen = isMorningSlot
+                    const effectiveMinsIfChosen = isMorningOfferHour
                       ? morningOffer.playingDurationMinutes
                       : durationMinutes;
 
+                    const isPastHourToday =
+                      isTodaySelected && hr < currentKolkataHour24;
+                    const isMaintenance = Boolean(
+                      selectedTurf?.isMaintenanceMode
+                    );
                     const exceedsClosing =
                       hr * 60 + effectiveMinsIfChosen >
                       PRICING_CONFIG.closingHour24 * 60;
 
-                    const overlapsBooked =
-                      selectedTurf !== null &&
-                      checkSlotOverlapsBooked(hr, effectiveMinsIfChosen);
+                    const conflict =
+                      selectedTurf !== null
+                        ? getWindowConflict(hr, effectiveMinsIfChosen)
+                        : {
+                            overlapsConfirmed: false,
+                            overlapsPending: false,
+                            isStartConfirmed: false,
+                            isStartPending: false,
+                          };
 
-                    const isHourDirectlyBooked =
-                      effectiveBookedHours.includes(hr);
-                    const disabled = exceedsClosing || overlapsBooked;
+                    const isClosedOrUnavailable =
+                      isMaintenance || isPastHourToday || exceedsClosing;
+                    const disabled =
+                      !selectedTurf ||
+                      isClosedOrUnavailable ||
+                      conflict.overlapsConfirmed ||
+                      conflict.overlapsPending;
 
-                    let badge = "Off-Peak";
-                    if (isHourDirectlyBooked) {
+                    let badge = "Available";
+                    let buttonStyle =
+                      "bg-[#262626] text-[#F5F5F5] border border-white/12 hover:border-[#D4FF3A]/70";
+                    let subStyle = "text-[#A3A3A3]";
+
+                    if (isMaintenance) {
+                      badge = "Maintenance";
+                      buttonStyle =
+                        "bg-white/5 text-white/30 border border-white/5 cursor-not-allowed";
+                      subStyle = "text-white/30";
+                    } else if (conflict.isStartConfirmed) {
                       badge = "Booked";
-                    } else if (overlapsBooked) {
-                      badge = "Overlap Booked";
-                    } else if (exceedsClosing) {
-                      badge = "Past Closing";
+                      buttonStyle =
+                        "bg-[#1A1A1A] text-white/35 border border-white/10 cursor-not-allowed line-through";
+                      subStyle = "text-white/35";
+                    } else if (conflict.isStartPending) {
+                      badge = "Pending";
+                      buttonStyle =
+                        "bg-amber-400/10 text-amber-200/70 border border-amber-400/30 cursor-not-allowed";
+                      subStyle = "text-amber-300/80";
+                    } else if (isPastHourToday || exceedsClosing) {
+                      badge = "Closed";
+                      buttonStyle =
+                        "bg-white/5 text-white/25 border border-white/5 cursor-not-allowed";
+                      subStyle = "text-white/30";
+                    } else if (conflict.overlapsConfirmed) {
+                      badge = "Booked (Overlap)";
+                      buttonStyle =
+                        "bg-[#1A1A1A] text-white/30 border border-white/10 cursor-not-allowed";
+                      subStyle = "text-white/35";
+                    } else if (conflict.overlapsPending) {
+                      badge = "Pending (Overlap)";
+                      buttonStyle =
+                        "bg-amber-400/10 text-amber-200/65 border border-amber-400/25 cursor-not-allowed";
+                      subStyle = "text-amber-300/75";
                     } else if (isSelected) {
-                      badge = isMorningSlot ? "2 Hrs • Offer" : "Selected";
-                    } else if (isMorningSlot) {
-                      badge = "1 Hr = 2 Hrs";
-                    } else if (timeBand === "peak") {
-                      badge = "Peak";
-                    } else if (timeBand === "night") {
-                      badge = "Night";
+                      badge = isMorningOfferHour
+                        ? "Selected • 2 Hrs Play"
+                        : "Selected";
+                      buttonStyle =
+                        "bg-[#D4FF3A] text-[#111111] font-bold border border-[#D4FF3A]";
+                      subStyle = "text-[#111111] font-bold";
+                    } else if (isMorningOfferHour) {
+                      badge = "Available • 1=2 Hrs";
+                      buttonStyle =
+                        "bg-[#262626] text-[#F5F5F5] border border-[#D4FF3A]/45 hover:border-[#D4FF3A]";
+                      subStyle = "text-[#D4FF3A]";
                     }
 
                     return (
@@ -1009,33 +1144,16 @@ export function BookingPageClient() {
                         disabled={disabled}
                         onClick={() => {
                           setSelectedStartHour(hr);
+                          setDurationNotice(null);
                           setSubmitError(null);
                         }}
-                        className={`rounded-lg py-3 px-2.5 text-left transition-colors ${
-                          overlapsBooked
-                            ? "bg-[#1A1A1A] text-white/30 border border-white/5 cursor-not-allowed line-through"
-                            : exceedsClosing
-                            ? "bg-white/5 text-white/25 border border-white/5 cursor-not-allowed"
-                            : isSelected
-                            ? "bg-[#D4FF3A] text-[#111111] font-bold"
-                            : isMorningSlot
-                            ? "bg-[#262626] text-[#F5F5F5] border border-[#D4FF3A]/40 hover:border-[#D4FF3A]"
-                            : "bg-[#262626] text-[#F5F5F5] border border-white/12 hover:border-white/40"
-                        }`}
+                        className={`min-h-[68px] rounded-lg py-3 px-2.5 text-left transition-colors ${buttonStyle}`}
                       >
                         <span className="block text-xs font-semibold tabular-nums">
                           {formatHour12(hr)}
                         </span>
                         <span
-                          className={`mt-1 block text-[10px] uppercase tracking-wider ${
-                            overlapsBooked || exceedsClosing
-                              ? "text-white/30"
-                              : isSelected
-                              ? "text-[#111111] font-bold"
-                              : isMorningSlot
-                              ? "text-[#D4FF3A]"
-                              : "text-[#A3A3A3]"
-                          }`}
+                          className={`mt-1 block text-[10px] font-medium uppercase tracking-wider ${subStyle}`}
                         >
                           {badge}
                         </span>
@@ -1044,12 +1162,57 @@ export function BookingPageClient() {
                   })}
                 </div>
 
+                {/* Clear Start -> End Time Range Display */}
+                <div className="mt-5 rounded-xl border border-[#D4FF3A]/35 bg-[#0D0D0D] p-4 sm:p-5">
+                  {selectedStartHour !== null && quote ? (
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-[#D4FF3A]">
+                          SELECTED TIME RANGE
+                        </span>
+                        <p className="mt-1 font-display text-2xl sm:text-3xl font-extrabold text-[#F5F5F5] tabular-nums">
+                          {formatHour12(selectedStartHour)} —{" "}
+                          {quote.endTimeFormatted}
+                        </p>
+                        <p className="mt-0.5 text-xs text-[#A3A3A3]">
+                          Playing duration:{" "}
+                          <strong className="text-[#F5F5F5]">
+                            {quote.effectivePlayingLabel}
+                          </strong>
+                          {quote.isMorningOfferEligible && (
+                            <span className="ml-2 text-[#D4FF3A] font-semibold">
+                              (Morning Offer: Book 1 Hr, Play 2 Hrs)
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      <div className="sm:text-right">
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-[#A3A3A3] block">
+                          Estimated Total
+                        </span>
+                        <span className="font-display text-2xl sm:text-3xl font-extrabold text-[#D4FF3A] tabular-nums">
+                          ₹{quote.estimatedTotal.toLocaleString("en-IN")}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2.5 text-xs text-[#A3A3A3]">
+                      <Clock className="h-4 w-4 text-[#D4FF3A] shrink-0" />
+                      <span>
+                        {selectedTurf
+                          ? "Pick an Available starting time above to calculate your exact ending time and booking total."
+                          : "Choose Big Turf (Turf 1) or Small Turf (Turf 2) in Step 01, then pick a starting time."}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
                 <div className="mt-4 flex items-start gap-2.5 rounded-lg bg-[#0D0D0D] p-3.5 text-xs text-[#A3A3A3] border border-white/10">
                   <Info className="h-4 w-4 text-[#D4FF3A] shrink-0 mt-0.5" />
                   <span>
-                    Booked hours are greyed out and unselectable. Bookings are
-                    officially confirmed after Nexgen verifies your WhatsApp
-                    request and advance confirmation.
+                    Pending requests temporarily hold all hours in the selected
+                    range while Nexgen Admin reviews them. If rejected or
+                    cancelled, the range is released back to Available.
                   </span>
                 </div>
               </div>
@@ -1062,9 +1225,26 @@ export function BookingPageClient() {
                   03 — WHO&apos;S PLAYING?
                 </h2>
                 <p className="text-xs text-[#A3A3A3] mt-0.5">
-                  Enter captain details to reserve your slot and build the WhatsApp
-                  confirmation message.
+                  Enter captain details. Your request is saved to the booking
+                  queue before opening WhatsApp.
                 </p>
+              </div>
+
+              {/* Honeypot field for bot deterrence (visually hidden) */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none fixed -left-[9999px] top-auto h-px w-px overflow-hidden opacity-0"
+              >
+                <label htmlFor="bk-website-field">Company Website</label>
+                <input
+                  id="bk-website-field"
+                  name="website"
+                  type="text"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  value={honeypotWebsite}
+                  onChange={(e) => setHoneypotWebsite(e.target.value)}
+                />
               </div>
 
               <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-5">
@@ -1119,7 +1299,7 @@ export function BookingPageClient() {
                         setTouchedFields((prev) => ({ ...prev, phone: true }))
                       }
                       onChange={(e) => setCustomerPhone(e.target.value)}
-                      placeholder="e.g. +91 6303-423885"
+                      placeholder="e.g. 9876543210 or +91 ..."
                       className={`w-full rounded-lg border bg-[#262626] py-2.5 pl-10 pr-4 text-sm text-[#F5F5F5] placeholder:text-white/30 focus:border-[#D4FF3A] focus:outline-none ${
                         touchedFields.phone && !isPhoneValid
                           ? "border-red-400"
@@ -1175,8 +1355,92 @@ export function BookingPageClient() {
               </div>
             </section>
 
-            {/* Full Rate Table & Rules Block */}
-            <RateTableAndRules compact />
+            {/* Confirmed Turf Tariff & Venue Rules */}
+            <section className="space-y-6">
+              <div className="rounded-xl border border-white/12 bg-[#262626] p-5 sm:p-7">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-white/12 pb-4">
+                  <div>
+                    <span className="text-xs font-bold uppercase tracking-widest text-[#D4FF3A]">
+                      CONFIRMED VENUE PRICING
+                    </span>
+                    <h3 className="mt-1 font-display text-2xl sm:text-3xl font-extrabold uppercase text-[#F5F5F5]">
+                      HOURLY TURF RATES (6 AM – 12 AM)
+                    </h3>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 rounded bg-[#0D0D0D] px-3 py-1.5 text-[11px] font-semibold text-[#A3A3A3] border border-white/12 w-fit">
+                    <Sun className="h-3.5 w-3.5 text-[#D4FF3A]" />
+                    <span>Morning Special (9 AM – 3 PM): Book 1 Hr, Play 2 Hrs</span>
+                  </span>
+                </div>
+
+                <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {TURFS.map((t) => (
+                    <div
+                      key={t.id}
+                      className="rounded-lg border border-white/12 bg-[#0D0D0D] p-4 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-display text-xl font-extrabold uppercase text-[#F5F5F5]">
+                          {t.name}
+                        </span>
+                        <span className="rounded bg-[#D4FF3A]/15 px-2 py-0.5 text-[10px] font-bold uppercase text-[#D4FF3A] border border-[#D4FF3A]/35">
+                          {t.code}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <span className="text-[#A3A3A3] block">Mon – Fri</span>
+                          <span className="font-display text-2xl font-extrabold text-[#F5F5F5] tabular-nums">
+                            ₹{t.hourlyRates.weekdayOffPeak}
+                            <span className="text-[11px] font-sans font-normal text-[#A3A3A3]">
+                              /hr
+                            </span>
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#A3A3A3] block">Sat – Sun</span>
+                          <span className="font-display text-2xl font-extrabold text-[#D4FF3A] tabular-nums">
+                            ₹{t.hourlyRates.weekendOffPeak}
+                            <span className="text-[11px] font-sans font-normal text-[#A3A3A3]">
+                              /hr
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/12 bg-[#262626] p-5 sm:p-7">
+                <div className="border-b border-white/12 pb-4">
+                  <span className="text-xs font-bold uppercase tracking-widest text-[#D4FF3A]">
+                    VENUE GUIDELINES
+                  </span>
+                  <h3 className="mt-1 font-display text-2xl font-extrabold uppercase text-[#F5F5F5]">
+                    BOOKING RULES &amp; POLICIES
+                  </h3>
+                </div>
+                <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {BOOKING_RULES.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className="rounded-lg border border-white/10 bg-[#0D0D0D] p-4"
+                    >
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#D4FF3A] block">
+                        {rule.title}
+                      </span>
+                      <p className="mt-1 font-display text-xl font-bold uppercase text-[#F5F5F5]">
+                        {rule.summary}
+                      </p>
+                      <p className="mt-2 text-xs text-[#A3A3A3] leading-relaxed">
+                        {rule.detail}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
           </div>
 
           {/* ============================================================ */}
@@ -1201,7 +1465,6 @@ export function BookingPageClient() {
                 )}
               </div>
 
-              {/* Selected Turf Badge */}
               <div className="mt-5 rounded-lg bg-[#0D0D0D] p-3.5 border border-white/10">
                 {selectedTurf ? (
                   <div className="flex items-center gap-3">
@@ -1224,8 +1487,8 @@ export function BookingPageClient() {
                       </div>
                       <span className="text-[11px] text-[#A3A3A3] block mt-0.5">
                         {isWeekendSelected
-                          ? `Weekend Off-Peak: ₹${selectedTurf.hourlyRates.weekendOffPeak}/hr`
-                          : `Weekday Off-Peak: ₹${selectedTurf.hourlyRates.weekdayOffPeak}/hr`}
+                          ? `Weekend Rate: ₹${selectedTurf.hourlyRates.weekendOffPeak}/hr`
+                          : `Weekday Rate: ₹${selectedTurf.hourlyRates.weekdayOffPeak}/hr`}
                       </span>
                     </div>
                   </div>
@@ -1241,7 +1504,6 @@ export function BookingPageClient() {
                 )}
               </div>
 
-              {/* Ledger */}
               <dl className="mt-5 space-y-3 text-xs sm:text-sm">
                 <div className="flex justify-between gap-4 text-[#A3A3A3]">
                   <dt>Selected Date</dt>
@@ -1251,35 +1513,20 @@ export function BookingPageClient() {
                 </div>
 
                 <div className="flex justify-between gap-4 text-[#A3A3A3]">
-                  <dt>Rate Band</dt>
+                  <dt>Rate Tier</dt>
                   <dd className="font-semibold text-[#F5F5F5] text-right">
-                    {quote
-                      ? `${isWeekendSelected ? "Weekend" : "Weekday"} • ${
-                          quote.timeBand === "off_peak"
-                            ? "Off-Peak"
-                            : quote.timeBand === "peak"
-                            ? "Peak"
-                            : "Night"
-                        }`
-                      : isWeekendSelected
-                      ? "Weekend Rate"
-                      : "Weekday Rate"}
+                    {isWeekendSelected
+                      ? "Weekend (Sat–Sun)"
+                      : "Weekday (Mon–Fri)"}
                   </dd>
                 </div>
 
                 <div className="flex justify-between gap-4 text-[#A3A3A3]">
-                  <dt>Starting Time</dt>
+                  <dt>Selected Time Range</dt>
                   <dd className="font-semibold text-[#F5F5F5] tabular-nums text-right">
-                    {selectedStartHour !== null
-                      ? formatHour12(selectedStartHour)
+                    {selectedStartHour !== null && quote
+                      ? `${formatHour12(selectedStartHour)} — ${quote.endTimeFormatted}`
                       : "Select slot"}
-                  </dd>
-                </div>
-
-                <div className="flex justify-between gap-4 text-[#A3A3A3]">
-                  <dt>Calculated End Time</dt>
-                  <dd className="font-semibold text-[#F5F5F5] tabular-nums text-right">
-                    {quote ? quote.endTimeFormatted : "—"}
                   </dd>
                 </div>
 
@@ -1296,13 +1543,7 @@ export function BookingPageClient() {
                         )}
                       </span>
                     ) : (
-                      `${
-                        durationMinutes === 60
-                          ? "1 Hour"
-                          : durationMinutes === 90
-                          ? "1.5 Hours"
-                          : "2 Hours"
-                      }`
+                      formatDurationLabel(durationMinutes)
                     )}
                   </dd>
                 </div>
@@ -1353,9 +1594,7 @@ export function BookingPageClient() {
                       Estimated Total
                     </span>
                     <span className="text-[11px] text-[#A3A3A3] block">
-                      {quote?.isPlaceholderRate
-                        ? "Estimated placeholder • confirm via WhatsApp"
-                        : "Pay at venue upon arrival"}
+                      Status starts PENDING until admin confirms
                     </span>
                   </div>
                   <span className="font-display text-3xl sm:text-4xl font-extrabold text-[#D4FF3A] tabular-nums text-right">
@@ -1385,8 +1624,8 @@ export function BookingPageClient() {
                   <MessageCircle className="h-4 w-4" />
                   <span>
                     {isSubmitting
-                      ? "RESERVING SLOT..."
-                      : "CONFIRM & OPEN WHATSAPP"}
+                      ? "SAVING REQUEST..."
+                      : "REQUEST BOOKING VIA WHATSAPP"}
                   </span>
                 </button>
 
@@ -1397,8 +1636,8 @@ export function BookingPageClient() {
                 )}
 
                 <p className="mt-3 text-center text-[11px] text-[#A3A3A3] leading-relaxed">
-                  Opens WhatsApp with your turf, date, time, and name prefilled.
-                  Booking finalizes after Nexgen confirms your request.
+                  Saves your PENDING request first, then opens WhatsApp so you can
+                  send it manually. Confirmed only after admin approval.
                 </p>
               </div>
             </div>
@@ -1447,11 +1686,11 @@ export function BookingPageClient() {
                 1
               </span>
               <h3 className="font-display text-lg font-bold uppercase text-[#F5F5F5]">
-                Select Turf &amp; Open Slot
+                Select Turf &amp; Slot
               </h3>
               <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
-                Pick Big Turf or Small Turf, date, duration, and any unbooked
-                hour between 6 AM and 12 AM.
+                Pick Big Turf or Small Turf, date, duration (1–4 hours), and any
+                available starting hour between 6 AM and 12 AM.
               </p>
             </div>
 
@@ -1460,11 +1699,11 @@ export function BookingPageClient() {
                 2
               </span>
               <h3 className="font-display text-lg font-bold uppercase text-[#F5F5F5]">
-                Enter Contact Details
+                Save &amp; Hold Slot (Pending)
               </h3>
               <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
-                Add your name and WhatsApp mobile number so the venue team can
-                confirm quickly.
+                Clicking request saves your booking with a unique reference,
+                sets status PENDING, and temporarily holds that time range.
               </p>
             </div>
 
@@ -1476,8 +1715,8 @@ export function BookingPageClient() {
                 Send via WhatsApp
               </h3>
               <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
-                Confirm stores your slot request and opens a prefilled WhatsApp
-                chat with your details.
+                WhatsApp opens with your reference ID and details prefilled —
+                press Send manually.
               </p>
             </div>
 
@@ -1486,11 +1725,11 @@ export function BookingPageClient() {
                 4
               </span>
               <h3 className="font-display text-lg font-bold uppercase text-[#F5F5F5]">
-                Nexgen Acknowledges
+                Admin Approves Slot
               </h3>
               <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
-                Our team verifies advance &amp; schedule and confirms your final
-                slot on WhatsApp.
+                Your booking becomes CONFIRMED only after Nexgen Admin approves it
+                and locks the turf slot.
               </p>
             </div>
           </div>
@@ -1535,43 +1774,62 @@ export function BookingPageClient() {
           </div>
         </section>
 
-        {/* Post-Handoff Instruction Modal */}
+        {/* Saved PENDING Request Handoff Modal */}
         {showHandoffModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
             <div className="max-w-md w-full rounded-xl border border-[#D4FF3A]/45 bg-[#262626] p-6 shadow-2xl text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#D4FF3A]/20 text-[#D4FF3A] border border-[#D4FF3A]">
-                <MessageCircle className="h-6 w-6" />
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/40">
+                <Clock className="h-6 w-6" />
               </div>
-              <h3 className="mt-4 font-display text-2xl font-extrabold uppercase text-[#F5F5F5]">
-                Send Your WhatsApp Request
+              <span className="mt-3 inline-block rounded bg-amber-400/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300 border border-amber-400/30">
+                STATUS: PENDING ADMIN APPROVAL
+              </span>
+              <h3 className="mt-2 font-display text-2xl font-extrabold uppercase text-[#F5F5F5]">
+                Request Saved — Awaiting Confirmation
               </h3>
               <p className="mt-1 text-xs font-mono text-[#D4FF3A]">
-                Reference: #{generatedRefId}
+                Booking Reference: #{generatedRefId}
               </p>
 
               <div className="mt-4 rounded-lg bg-[#0D0D0D] p-4 text-xs text-[#A3A3A3] text-left space-y-2 border border-white/10">
                 <p className="font-semibold text-[#F5F5F5]">
-                  {savedToSupabase
-                    ? "Slot request recorded — confirmation pending:"
-                    : "WhatsApp request prepared — confirmation pending:"}
+                  Your booking is NOT confirmed yet:
                 </p>
                 <p>
-                  1. Review the prefilled message in your opened WhatsApp chat
-                  and tap <strong>Send</strong>.
+                  1. Your request (#{generatedRefId}) has been saved in our
+                  queue with status <strong>PENDING</strong> and temporarily
+                  holds this slot range.
                 </p>
                 <p>
-                  2. Wait for the Nexgen team to confirm availability and
-                  advance details before kickoff.
+                  2. In the opened WhatsApp window, tap <strong>Send</strong>{" "}
+                  to notify our desk manually.
+                </p>
+                <p>
+                  3. Nexgen Admin will verify the schedule and confirm your
+                  booking.
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowHandoffModal(false)}
-                className="mt-5 w-full rounded-lg bg-[#D4FF3A] py-3 text-xs font-bold uppercase tracking-wider text-[#111111] hover:bg-[#C0EB28]"
-              >
-                Got It
-              </button>
+              <div className="mt-5 flex flex-col gap-2.5">
+                {savedWhatsAppUrl && (
+                  <a
+                    href={savedWhatsAppUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D4FF3A] py-3 text-xs font-bold uppercase tracking-wider text-[#111111] hover:bg-[#C0EB28]"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    <span>Open WhatsApp Chat</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowHandoffModal(false)}
+                  className="w-full rounded-lg border border-white/15 bg-[#0D0D0D] py-2.5 text-xs font-semibold uppercase tracking-wider text-[#F5F5F5] hover:border-white/35"
+                >
+                  Close Window
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1597,9 +1855,10 @@ export function BookingPageClient() {
               <span className="font-display text-2xl font-extrabold text-[#D4FF3A] tabular-nums">
                 {quote ? `₹${quote.estimatedTotal}` : "₹0"}
               </span>
-              {quote && (
-                <span className="text-[10px] text-[#A3A3A3] truncate">
-                  {quote.effectivePlayingLabel}
+              {quote && selectedStartHour !== null && (
+                <span className="text-[10px] text-[#A3A3A3] truncate tabular-nums">
+                  {formatHour12(selectedStartHour)} — {quote.endTimeFormatted} (
+                  {quote.effectivePlayingLabel})
                 </span>
               )}
             </div>
@@ -1616,7 +1875,7 @@ export function BookingPageClient() {
             }`}
           >
             <MessageCircle className="h-4 w-4" />
-            <span>{isSubmitting ? "Saving..." : "Book Now"}</span>
+            <span>{isSubmitting ? "Saving..." : "Request Booking"}</span>
           </button>
         </div>
       </div>
