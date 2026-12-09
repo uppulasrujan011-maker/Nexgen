@@ -169,10 +169,106 @@ export interface GalleryItem {
     | "Turf 2"
     | "Cricket Matches"
     | "Events"
+    | "Facilities"
     | "Customer Moments";
   image: string;
   alt: string;
   aspect: "wide" | "portrait" | "square";
+}
+
+export interface SiteSettingsRecord {
+  id: number;
+  siteStatus: "open" | "closed";
+  bookingEnabled: boolean;
+  openingHour24: number;
+  closingHour24: number;
+  announcementText: string;
+  contactPhoneDisplay: string;
+  contactPhoneRaw: string;
+  whatsappNumber: string;
+  contactEmail: string;
+  googleMapsUrl: string;
+  openingHoursDisplay: string;
+  updatedAt: string | null;
+}
+
+export interface TurfConfigRecord {
+  id: TurfId;
+  code: string;
+  name: string;
+  description: string;
+  capacityLabel: string;
+  surfaceType: string;
+  weekdayRate: number;
+  weekendRate: number;
+  allowedDurationsMinutes: number[];
+  isMaintenance: boolean;
+  maintenanceNote: string;
+  updatedAt: string | null;
+}
+
+export type OfferRuleType = "bonus_play_duration" | "percent_off" | "flat_off";
+
+export interface ManagedOffer {
+  id: string;
+  title: string;
+  badge: string;
+  description: string;
+  applicableTurf: "both" | TurfId;
+  applicableDays: "everyday" | "weekday" | "weekend";
+  startHour24: number;
+  endHour24: number;
+  startDate: string | null;
+  expiryDate: string | null;
+  eligibleDurations: number[];
+  ruleType: OfferRuleType;
+  bonusPlayingMinutes: number | null;
+  discountPercent: number | null;
+  discountFlat: number | null;
+  isActive: boolean;
+  sortOrder: number;
+  updatedAt: string | null;
+}
+
+export interface SiteContentRecord {
+  id: number;
+  heroHeading: string;
+  heroDescription: string;
+  heroPrimaryCta: string;
+  heroSecondaryCta: string;
+  aboutHeading: string;
+  aboutDescription: string;
+  aboutSupportingContent: string;
+  updatedAt: string | null;
+}
+
+export type GalleryCategory =
+  | "Turf 1"
+  | "Turf 2"
+  | "Cricket Matches"
+  | "Events"
+  | "Facilities";
+
+export interface ManagedGalleryItem {
+  id: number;
+  title: string;
+  category: GalleryCategory;
+  imageUrl: string;
+  storagePath: string | null;
+  altText: string;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt: string | null;
+}
+
+export interface PublicWebsiteConfig {
+  settings: SiteSettingsRecord;
+  turfs: TurfConfigRecord[];
+  offers: ManagedOffer[];
+  content: SiteContentRecord;
+  gallery: ManagedGalleryItem[];
+  source: "database" | "fallback";
+  missingTables: string[];
 }
 
 export interface TestimonialItem {

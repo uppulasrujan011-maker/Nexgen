@@ -2,8 +2,10 @@ import {
   BookingQuoteResult,
   BookingRuleItem,
   DayRateType,
+  ManagedOffer,
   PricingSystemConfig,
   TimeBandType,
+  TurfConfigRecord,
   TurfId,
 } from "@/types/domain";
 
@@ -185,9 +187,73 @@ export function isMorningOfferWindow(
   return offer.eligibleSelectedDurationsMinutes.includes(selectedDurationMinutes);
 }
 
+export function isOfferActiveForBooking(
+  offer: ManagedOffer,
+  params: {
+    turfId: TurfId;
+    dateIso: string;
+    dayRateType: DayRateType;
+    startHour24: number;
+    selectedDurationMinutes: number;
+    closingHour24: number;
+  }
+): boolean {
+  if (!offer.isActive) return false;
+  if (offer.applicableTurf !== "both" && offer.applicableTurf !== params.turfId) {
+    return false;
+  }
+  if (
+    offer.applicableDays !== "everyday" &&
+    offer.applicableDays !== params.dayRateType
+  ) {
+    return false;
+  }
+  if (params.startHour24 < offer.startHour24 || params.startHour24 >= offer.endHour24) {
+    return false;
+  }
+  if (!offer.eligibleDurations.includes(params.selectedDurationMinutes)) {
+    return false;
+  }
+  if (params.dateIso) {
+    if (offer.startDate && params.dateIso < offer.startDate) return false;
+    if (offer.expiryDate && params.dateIso > offer.expiryDate) return false;
+  }
+
+  const playingMins =
+    offer.ruleType === "bonus_play_duration"
+      ? Math.max(
+          params.selectedDurationMinutes,
+          offer.bonusPlayingMinutes ?? PRICING_CONFIG.morningOffer.playingDurationMinutes
+        )
+      : params.selectedDurationMinutes;
+
+  return params.startHour24 * 60 + playingMins <= params.closingHour24 * 60;
+}
+
+export const DEFAULT_MANAGED_MORNING_OFFER: ManagedOffer = {
+  id: PRICING_CONFIG.morningOffer.id,
+  title: PRICING_CONFIG.morningOffer.title,
+  badge: PRICING_CONFIG.morningOffer.badge,
+  description: PRICING_CONFIG.morningOffer.description,
+  applicableTurf: "both",
+  applicableDays: "everyday",
+  startHour24: PRICING_CONFIG.morningOffer.startHour24,
+  endHour24: PRICING_CONFIG.morningOffer.endHour24,
+  startDate: null,
+  expiryDate: null,
+  eligibleDurations: [...PRICING_CONFIG.morningOffer.eligibleSelectedDurationsMinutes],
+  ruleType: "bonus_play_duration",
+  bonusPlayingMinutes: PRICING_CONFIG.morningOffer.playingDurationMinutes,
+  discountPercent: null,
+  discountFlat: null,
+  isActive: PRICING_CONFIG.morningOffer.isActive,
+  sortOrder: 1,
+  updatedAt: null,
+};
+
 /**
- * Pure booking quote calculator used across Homepage Rate Table, Booking Page,
- * tests, and WhatsApp message generation.
+ * Pure booking quote calculator supporting live Supabase turf rates, operating
+ * hours, and active promotional offers while defaulting cleanly to static config.
  */
 export function calculateBookingQuote(params: {
   turfId: TurfId;
@@ -195,6 +261,10 @@ export function calculateBookingQuote(params: {
   startHour24: number;
   selectedDurationMinutes: number;
   config?: PricingSystemConfig;
+  turfConfig?: TurfConfigRecord;
+  offers?: ManagedOffer[];
+  openingHour24?: number;
+  closingHour24?: number;
 }): BookingQuoteResult {
   const {
     turfId,
@@ -202,6 +272,10 @@ export function calculateBookingQuote(params: {
     startHour24,
     selectedDurationMinutes,
     config = PRICING_CONFIG,
+    turfConfig,
+    offers,
+    openingHour24 = config.openingHour24,
+    closingHour24 = config.closingHour24,
   } = params;
 
   const meta = TURF_META[turfId];
@@ -212,66 +286,102 @@ export function calculateBookingQuote(params: {
       ? "Weekend Rate (Sat–Sun)"
       : "Weekday Rate (Mon–Fri)";
 
-  const isMorningOfferEligible = isMorningOfferWindow(
-    startHour24,
-    turfId,
-    dayRateType,
-    selectedDurationMinutes,
-    config
-  );
+  const hourlyRate = turfConfig
+    ? dayRateType === "weekend"
+      ? turfConfig.weekendRate
+      : turfConfig.weekdayRate
+    : dayRateType === "weekend"
+    ? rates.weekendOffPeak
+    : rates.weekdayOffPeak;
 
-  const effectivePlayingMinutes = isMorningOfferEligible
-    ? config.morningOffer.playingDurationMinutes
-    : selectedDurationMinutes;
+  const candidateOffers = offers ?? [DEFAULT_MANAGED_MORNING_OFFER];
 
-  const chargeableMinutes = isMorningOfferEligible
-    ? config.morningOffer.chargeableDurationMinutes
-    : selectedDurationMinutes;
+  let bestOffer: ManagedOffer | null = null;
+  let bestSavings = -1;
+  let bestEffectivePlayingMinutes = selectedDurationMinutes;
+  let bestChargeableMinutes = selectedDurationMinutes;
+  let bestEstimatedTotal = Math.round((hourlyRate * selectedDurationMinutes) / 60);
+  let bestNormalPrice = bestEstimatedTotal;
+
+  for (const offer of candidateOffers) {
+    if (
+      !isOfferActiveForBooking(offer, {
+        turfId,
+        dateIso,
+        dayRateType,
+        startHour24,
+        selectedDurationMinutes,
+        closingHour24,
+      })
+    ) {
+      continue;
+    }
+
+    let playingMins = selectedDurationMinutes;
+    let chargeableMins = selectedDurationMinutes;
+    let total = Math.round((hourlyRate * selectedDurationMinutes) / 60);
+    let normal = total;
+
+    if (offer.ruleType === "bonus_play_duration") {
+      playingMins = Math.max(
+        selectedDurationMinutes,
+        offer.bonusPlayingMinutes ?? config.morningOffer.playingDurationMinutes
+      );
+      chargeableMins = Math.min(selectedDurationMinutes, 60);
+      normal = Math.round((hourlyRate * playingMins) / 60);
+      total = Math.round((hourlyRate * chargeableMins) / 60);
+    } else if (offer.ruleType === "percent_off" && offer.discountPercent) {
+      const discount = Math.round((normal * Number(offer.discountPercent)) / 100);
+      total = Math.max(0, normal - discount);
+    } else if (offer.ruleType === "flat_off" && offer.discountFlat) {
+      total = Math.max(0, normal - Number(offer.discountFlat));
+    }
+
+    const savings = Math.max(0, normal - total);
+    if (savings > bestSavings) {
+      bestSavings = savings;
+      bestOffer = offer;
+      bestEffectivePlayingMinutes = playingMins;
+      bestChargeableMinutes = chargeableMins;
+      bestEstimatedTotal = total;
+      bestNormalPrice = normal;
+    }
+  }
 
   const startTotalMinutes = startHour24 * 60;
-  const endTotalMinutes = startTotalMinutes + effectivePlayingMinutes;
+  const endTotalMinutes = startTotalMinutes + bestEffectivePlayingMinutes;
   const isValidSlotWindow =
-    startHour24 >= config.openingHour24 &&
-    endTotalMinutes <= config.closingHour24 * 60;
+    startHour24 >= openingHour24 &&
+    endTotalMinutes <= closingHour24 * 60;
 
   const timeBand = getTimeBandForHour(startHour24, config);
 
-  const hourlyRate =
-    dayRateType === "weekend" ? rates.weekendOffPeak : rates.weekdayOffPeak;
   const timeBandLabel =
     dayRateType === "weekend"
       ? "Weekend Rate (Sat–Sun)"
       : "Weekday Rate (Mon–Fri)";
-  const isPlaceholderRate = false;
-  const rateNotice: string | null = null;
-
-  const normalPrice = Math.round((hourlyRate * effectivePlayingMinutes) / 60);
-  const estimatedTotal = Math.round((hourlyRate * chargeableMinutes) / 60);
-  const savingsAmount = isMorningOfferEligible
-    ? Math.max(0, normalPrice - estimatedTotal)
-    : 0;
 
   return {
     turfId,
-    turfCode: meta.code,
-    turfName: meta.name,
+    turfCode: turfConfig?.code ?? meta.code,
+    turfName: turfConfig?.name ?? meta.name,
     dayRateType,
     dayRateLabel,
     timeBand,
     timeBandLabel,
-    isPlaceholderRate,
-    rateNotice,
+    isPlaceholderRate: false,
+    rateNotice: null,
     hourlyRate,
     selectedDurationMinutes,
-    effectivePlayingMinutes,
-    effectivePlayingLabel: formatDurationLabel(effectivePlayingMinutes),
-    chargeableMinutes,
-    normalPrice,
-    isMorningOfferEligible,
-    appliedOfferTitle: isMorningOfferEligible ? config.morningOffer.title : null,
-    savingsAmount,
-    estimatedTotal,
-    endTimeFormatted: formatEndTime(startHour24, effectivePlayingMinutes),
+    effectivePlayingMinutes: bestEffectivePlayingMinutes,
+    effectivePlayingLabel: formatDurationLabel(bestEffectivePlayingMinutes),
+    chargeableMinutes: bestChargeableMinutes,
+    normalPrice: bestNormalPrice,
+    isMorningOfferEligible: Boolean(bestOffer),
+    appliedOfferTitle: bestOffer ? bestOffer.title : null,
+    savingsAmount: bestOffer ? Math.max(0, bestNormalPrice - bestEstimatedTotal) : 0,
+    estimatedTotal: bestEstimatedTotal,
+    endTimeFormatted: formatEndTime(startHour24, bestEffectivePlayingMinutes),
     isValidSlotWindow,
   };
 }

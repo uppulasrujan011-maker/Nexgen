@@ -21,23 +21,24 @@ import {
   Users,
 } from "lucide-react";
 import { NexgenLogo } from "@/components/brand/NexgenLogo";
-import { BUSINESS_CONTACT, TURFS } from "@/lib/config/site-data";
+import { TURFS } from "@/lib/config/site-data";
 import {
   BOOKING_DURATION_OPTIONS,
   BOOKING_RULES,
-  PRICING_CONFIG,
   calculateBookingQuote,
   formatDurationLabel,
   formatHour12,
   getDayRateTypeFromIso,
+  isOfferActiveForBooking,
 } from "@/lib/config/pricing";
 import {
   fetchSlotAvailability,
   isSupabaseConfigured,
   submitBookingRequest,
 } from "@/lib/supabase/client";
+import { DEFAULT_PUBLIC_WEBSITE_CONFIG } from "@/lib/supabase/site-config";
 import { buildWhatsAppBookingRequestUrl } from "@/lib/whatsapp/links";
-import { TurfId } from "@/types/domain";
+import type { PublicWebsiteConfig, TurfId } from "@/types/domain";
 
 /* ------------------------------------------------------------------ */
 /*  Calendar / Date Helpers (Asia/Kolkata)                            */
@@ -55,10 +56,11 @@ interface DayOption {
   fullLabel: string;
 }
 
-const SLOT_START_HOURS = Array.from(
-  { length: PRICING_CONFIG.closingHour24 - PRICING_CONFIG.openingHour24 },
-  (_, idx) => PRICING_CONFIG.openingHour24 + idx
-);
+function buildOperatingStartHours(openHr: number, closeHr: number): number[] {
+  const safeOpen = Math.max(0, Math.min(22, openHr));
+  const safeClose = Math.max(safeOpen + 1, Math.min(24, closeHr));
+  return Array.from({ length: safeClose - safeOpen }, (_, idx) => safeOpen + idx);
+}
 
 function buildUpcomingKolkataDays(count = 21): DayOption[] {
   const days: DayOption[] = [];
@@ -147,7 +149,41 @@ const emptySubscribe = () => () => {};
 /*  BookingPageClient                                                 */
 /* ------------------------------------------------------------------ */
 
-export function BookingPageClient() {
+export function BookingPageClient({
+  initialConfig = DEFAULT_PUBLIC_WEBSITE_CONFIG,
+}: {
+  initialConfig?: PublicWebsiteConfig;
+}) {
+  const { settings, turfs: configTurfs, offers: liveOffers } = initialConfig;
+  const isBookingSuspended =
+    settings.siteStatus === "closed" || !settings.bookingEnabled;
+
+  const mergedTurfs = useMemo(() => {
+    return TURFS.map((baseTurf) => {
+      const dbTurf = configTurfs.find((t) => t.id === baseTurf.id);
+      return {
+        ...baseTurf,
+        name: dbTurf?.name ?? baseTurf.name,
+        code: dbTurf?.code ?? baseTurf.code,
+        description: dbTurf?.description ?? baseTurf.description,
+        capacityLabel: dbTurf?.capacityLabel ?? baseTurf.capacityLabel,
+        surfaceType: dbTurf?.surfaceType ?? baseTurf.surfaceType,
+        isMaintenanceMode: dbTurf?.isMaintenance ?? baseTurf.isMaintenanceMode,
+        maintenanceNote: dbTurf?.maintenanceNote ?? "",
+        allowedDurationsMinutes:
+          dbTurf?.allowedDurationsMinutes ?? baseTurf.allowedDurationsMinutes,
+        weekdayRate: dbTurf?.weekdayRate ?? baseTurf.hourlyRates.weekdayOffPeak,
+        weekendRate: dbTurf?.weekendRate ?? baseTurf.hourlyRates.weekendOffPeak,
+        dbConfig: dbTurf,
+      };
+    });
+  }, [configTurfs]);
+
+  const slotStartHours = useMemo(
+    () => buildOperatingStartHours(settings.openingHour24, settings.closingHour24),
+    [settings.openingHour24, settings.closingHour24]
+  );
+
   const [selectedTurfId, setSelectedTurfId] = useState<TurfId | null>(null);
   const isClient = useSyncExternalStore(
     emptySubscribe,
@@ -205,7 +241,24 @@ export function BookingPageClient() {
   const activeDayRateType = getDayRateTypeFromIso(activeDateIso);
   const isWeekendSelected = activeDayRateType === "weekend";
 
-  const selectedTurf = TURFS.find((t) => t.id === selectedTurfId) ?? null;
+  const selectedTurf =
+    mergedTurfs.find((t) => t.id === selectedTurfId) ?? null;
+
+  const validActiveOffers = useMemo(() => {
+    return liveOffers.filter((offer) => {
+      if (!offer.isActive) return false;
+      if (activeDateIso) {
+        if (offer.startDate && activeDateIso < offer.startDate) return false;
+        if (offer.expiryDate && activeDateIso > offer.expiryDate) return false;
+      }
+      return true;
+    });
+  }, [liveOffers, activeDateIso]);
+
+  const featuredMorningOffer = useMemo(
+    () => validActiveOffers[0] ?? null,
+    [validActiveOffers]
+  );
 
   // Fetch active (Pending + Booked/Confirmed) slot hours independently per turf & date
   useEffect(() => {
@@ -245,13 +298,27 @@ export function BookingPageClient() {
     if (!selectedTurfId || !activeDateIso || selectedStartHour === null) {
       return null;
     }
+    const turfObj = mergedTurfs.find((t) => t.id === selectedTurfId);
     return calculateBookingQuote({
       turfId: selectedTurfId,
       dateIso: activeDateIso,
       startHour24: selectedStartHour,
       selectedDurationMinutes: durationMinutes,
+      turfConfig: turfObj?.dbConfig,
+      offers: liveOffers,
+      openingHour24: settings.openingHour24,
+      closingHour24: settings.closingHour24,
     });
-  }, [selectedTurfId, activeDateIso, selectedStartHour, durationMinutes]);
+  }, [
+    selectedTurfId,
+    activeDateIso,
+    selectedStartHour,
+    durationMinutes,
+    mergedTurfs,
+    liveOffers,
+    settings.openingHour24,
+    settings.closingHour24,
+  ]);
 
   const getWindowConflict = (
     startHr: number,
@@ -299,7 +366,8 @@ export function BookingPageClient() {
   );
 
   const isFormComplete = Boolean(
-    selectedTurf &&
+    !isBookingSuspended &&
+      selectedTurf &&
       activeDateIso &&
       durationMinutes > 0 &&
       selectedStartHour !== null &&
@@ -310,12 +378,19 @@ export function BookingPageClient() {
 
   const missingRequirements = useMemo(() => {
     const items: string[] = [];
+    if (isBookingSuspended) items.push("Online booking temporarily disabled");
     if (!selectedTurf) items.push("Choose Big Turf or Small Turf");
     if (selectedStartHour === null) items.push("Pick an available slot");
     if (!isNameValid) items.push("Enter your name");
     if (!isPhoneValid) items.push("Enter valid 10-digit mobile");
     return items;
-  }, [selectedTurf, selectedStartHour, isNameValid, isPhoneValid]);
+  }, [
+    isBookingSuspended,
+    selectedTurf,
+    selectedStartHour,
+    isNameValid,
+    isPhoneValid,
+  ]);
 
   const handleDurationChange = (newDuration: number) => {
     setDurationMinutes(newDuration);
@@ -323,11 +398,16 @@ export function BookingPageClient() {
     setDurationNotice(null);
     if (selectedStartHour !== null) {
       const targetTurfId = selectedTurfId ?? "turf-1";
+      const turfObj = mergedTurfs.find((t) => t.id === targetTurfId);
       const previewQuote = calculateBookingQuote({
         turfId: targetTurfId,
         dateIso: activeDateIso,
         startHour24: selectedStartHour,
         selectedDurationMinutes: newDuration,
+        turfConfig: turfObj?.dbConfig,
+        offers: liveOffers,
+        openingHour24: settings.openingHour24,
+        closingHour24: settings.closingHour24,
       });
       const conflict = getWindowConflict(
         selectedStartHour,
@@ -349,10 +429,17 @@ export function BookingPageClient() {
   };
 
   const handleTurfSelect = (turfId: TurfId) => {
+    const nextTurf = mergedTurfs.find((t) => t.id === turfId);
     setSelectedTurfId(turfId);
     setSelectedStartHour(null);
     setDurationNotice(null);
     setSubmitError(null);
+    if (
+      nextTurf &&
+      !nextTurf.allowedDurationsMinutes.includes(durationMinutes)
+    ) {
+      setDurationMinutes(nextTurf.allowedDurationsMinutes[0] ?? 60);
+    }
   };
 
   const handleDateSelect = (dateIso: string) => {
@@ -450,6 +537,7 @@ export function BookingPageClient() {
       isPlaceholderRate: quote.isPlaceholderRate,
       appliedOfferTitle: quote.appliedOfferTitle,
       estimatedTotal: quote.estimatedTotal,
+      targetWhatsappNumber: settings.whatsappNumber,
     });
 
     setGeneratedRefId(result.referenceId);
@@ -459,8 +547,6 @@ export function BookingPageClient() {
     // Attempt to open WhatsApp directly (fallback link inside modal ensures iOS Safari works too)
     window.open(whatsappUrl, "_blank", "noopener,noreferrer");
   };
-
-  const { morningOffer } = PRICING_CONFIG;
 
   return (
     <div className="min-h-screen w-full overflow-x-hidden bg-[#0D0D0D] text-[#F5F5F5] font-sans antialiased pb-28 lg:pb-16 selection:bg-[#D4FF3A] selection:text-[#111111]">
@@ -495,11 +581,11 @@ export function BookingPageClient() {
 
             <div className="flex items-center gap-2.5 md:border-l md:border-white/12 md:pl-6">
               <a
-                href={`tel:${BUSINESS_CONTACT.phoneRaw}`}
+                href={`tel:${settings.contactPhoneRaw}`}
                 className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#262626] px-3 py-1.5 text-xs font-semibold text-[#F5F5F5] hover:border-[#D4FF3A] hover:text-[#D4FF3A] transition-colors"
               >
                 <Phone className="h-3.5 w-3.5 text-[#D4FF3A]" />
-                <span>{BUSINESS_CONTACT.phoneDisplay}</span>
+                <span>{settings.contactPhoneDisplay}</span>
               </a>
 
               <Link
@@ -531,10 +617,50 @@ export function BookingPageClient() {
           </p>
         </div>
 
+        {/* Website Status / Booking Suspended / Announcement Banner */}
+        {(isBookingSuspended || settings.announcementText) && (
+          <div
+            className={`mt-6 flex items-start gap-3 rounded-xl border p-4 text-xs sm:text-sm ${
+              isBookingSuspended
+                ? "border-rose-500/45 bg-rose-500/15 text-rose-200"
+                : "border-[#D4FF3A]/40 bg-[#D4FF3A]/10 text-[#F5F5F5]"
+            }`}
+          >
+            <AlertCircle
+              className={`h-5 w-5 shrink-0 mt-0.5 ${
+                isBookingSuspended ? "text-rose-400" : "text-[#D4FF3A]"
+              }`}
+            />
+            <div>
+              {isBookingSuspended ? (
+                <>
+                  <p className="font-bold uppercase tracking-wider text-rose-300">
+                    {settings.siteStatus === "closed"
+                      ? "Website Temporarily Closed"
+                      : "Online Booking Temporarily Unavailable"}
+                  </p>
+                  <p className="mt-1">
+                    Booking requests are currently disabled by Nexgen Admin. Please call{" "}
+                    <a
+                      href={`tel:${settings.contactPhoneRaw}`}
+                      className="font-bold underline text-[#D4FF3A]"
+                    >
+                      {settings.contactPhoneDisplay}
+                    </a>{" "}
+                    for assistance.
+                  </p>
+                </>
+              ) : (
+                <p>{settings.announcementText}</p>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* ============================================================ */}
-        {/* B. MORNING SPECIAL OFFER BANNER                              */}
+        {/* B. ACTIVE OFFERS BANNER (FROM ADMIN DASHBOARD)               */}
         {/* ============================================================ */}
-        {morningOffer.isActive && (
+        {featuredMorningOffer && (
           <section className="mt-6 overflow-hidden rounded-xl border border-[#D4FF3A]/40 bg-[#262626]">
             <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
               <div className="lg:col-span-8 p-5 sm:p-7 flex flex-col justify-between">
@@ -542,70 +668,87 @@ export function BookingPageClient() {
                   <div className="flex flex-wrap items-center gap-2.5">
                     <span className="inline-flex items-center gap-1.5 rounded bg-[#D4FF3A] px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[#111111]">
                       <Sun className="h-3.5 w-3.5" />
-                      {morningOffer.badge}
+                      {featuredMorningOffer.badge}
                     </span>
                     <span className="rounded border border-white/15 bg-[#0D0D0D] px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-[#F5F5F5]">
-                      {morningOffer.scheduleLabel}
+                      {featuredMorningOffer.applicableDays.toUpperCase()} •{" "}
+                      {formatHour12(featuredMorningOffer.startHour24)} –{" "}
+                      {featuredMorningOffer.endHour24 === 24
+                        ? "12:00 AM"
+                        : formatHour12(featuredMorningOffer.endHour24)}
                     </span>
                     {quote?.isMorningOfferEligible && (
                       <span className="inline-flex items-center gap-1 rounded bg-[#D4FF3A]/20 border border-[#D4FF3A] px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-[#D4FF3A]">
                         <Check className="h-3.5 w-3.5 stroke-[3]" />
-                        MORNING OFFER APPLIED
+                        OFFER APPLIED AUTOMATICALLY
                       </span>
                     )}
                   </div>
 
                   <h2 className="mt-3 font-display text-3xl sm:text-4xl font-extrabold uppercase tracking-tight text-[#F5F5F5]">
-                    {morningOffer.headline}
+                    {featuredMorningOffer.title}
                   </h2>
                   <p className="mt-1.5 text-xs sm:text-sm text-[#A3A3A3] max-w-2xl leading-relaxed">
-                    {morningOffer.description}
+                    {featuredMorningOffer.description}
                   </p>
                 </div>
+
+                {validActiveOffers.length > 1 && (
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {validActiveOffers.slice(1).map((extraOffer) => (
+                      <span
+                        key={extraOffer.id}
+                        className="rounded border border-[#D4FF3A]/35 bg-[#0D0D0D] px-3 py-1.5 text-[11px] font-semibold text-[#D4FF3A]"
+                      >
+                        {extraOffer.badge}: {extraOffer.title}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div className="rounded-lg border border-white/12 bg-[#0D0D0D] p-3">
                     <span className="text-[10px] uppercase tracking-wider text-[#A3A3A3] block">
-                      Weekday • Big Turf
+                      Weekday • {mergedTurfs[0].name}
                     </span>
                     <span className="font-display text-xl font-extrabold text-[#D4FF3A]">
-                      ₹{PRICING_CONFIG.turfRates["turf-1"].weekdayOffPeak}
+                      ₹{mergedTurfs[0].weekdayRate}
                     </span>
                     <span className="text-[11px] text-[#F5F5F5] ml-1.5">
-                      / 2 hrs play
+                      / hr base
                     </span>
                   </div>
                   <div className="rounded-lg border border-white/12 bg-[#0D0D0D] p-3">
                     <span className="text-[10px] uppercase tracking-wider text-[#A3A3A3] block">
-                      Weekday • Small Turf
+                      Weekday • {mergedTurfs[1].name}
                     </span>
                     <span className="font-display text-xl font-extrabold text-[#D4FF3A]">
-                      ₹{PRICING_CONFIG.turfRates["turf-2"].weekdayOffPeak}
+                      ₹{mergedTurfs[1].weekdayRate}
                     </span>
                     <span className="text-[11px] text-[#F5F5F5] ml-1.5">
-                      / 2 hrs play
+                      / hr base
                     </span>
                   </div>
                   <div className="rounded-lg border border-white/12 bg-[#0D0D0D] p-3">
                     <span className="text-[10px] uppercase tracking-wider text-[#A3A3A3] block">
-                      Weekend • Big Turf
+                      Weekend • {mergedTurfs[0].name}
                     </span>
                     <span className="font-display text-xl font-extrabold text-[#D4FF3A]">
-                      ₹{PRICING_CONFIG.turfRates["turf-1"].weekendOffPeak}
+                      ₹{mergedTurfs[0].weekendRate}
                     </span>
                     <span className="text-[11px] text-[#F5F5F5] ml-1.5">
-                      / 2 hrs play
+                      / hr base
                     </span>
                   </div>
                   <div className="rounded-lg border border-white/12 bg-[#0D0D0D] p-3">
                     <span className="text-[10px] uppercase tracking-wider text-[#A3A3A3] block">
-                      Weekend • Small Turf
+                      Weekend • {mergedTurfs[1].name}
                     </span>
                     <span className="font-display text-xl font-extrabold text-[#D4FF3A]">
-                      ₹{PRICING_CONFIG.turfRates["turf-2"].weekendOffPeak}
+                      ₹{mergedTurfs[1].weekendRate}
                     </span>
                     <span className="text-[11px] text-[#F5F5F5] ml-1.5">
-                      / 2 hrs play
+                      / hr base
                     </span>
                   </div>
                 </div>
@@ -614,14 +757,14 @@ export function BookingPageClient() {
               <div className="relative hidden lg:block lg:col-span-4 min-h-[210px] bg-[#0D0D0D] border-l border-white/12">
                 <Image
                   src="/images/hero-arena.webp"
-                  alt="Nexgen Box Cricket morning turf session arena"
+                  alt="Nexgen Box Cricket venue session arena"
                   fill
                   sizes="33vw"
                   className="object-cover"
                 />
                 <div className="absolute inset-0 bg-gradient-to-r from-[#262626] via-[#262626]/40 to-transparent" />
                 <div className="absolute bottom-4 right-4 rounded bg-[#0D0D0D]/90 border border-white/15 px-3 py-1.5 text-[11px] font-semibold text-[#F5F5F5]">
-                  Auto-applied for 9 AM – 3 PM starts
+                  Auto-applied when booking matches offer rules
                 </div>
               </div>
             </div>
@@ -660,11 +803,11 @@ export function BookingPageClient() {
               </div>
 
               <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-5">
-                {TURFS.map((turf) => {
+                {mergedTurfs.map((turf) => {
                   const isSelected = selectedTurfId === turf.id;
                   const activeDateRate = isWeekendSelected
-                    ? turf.hourlyRates.weekendOffPeak
-                    : turf.hourlyRates.weekdayOffPeak;
+                    ? turf.weekendRate
+                    : turf.weekdayRate;
 
                   return (
                     <div
@@ -696,12 +839,16 @@ export function BookingPageClient() {
                           <div className="absolute top-2.5 left-2.5 rounded bg-[#0D0D0D]/90 px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-[#D4FF3A] border border-[#D4FF3A]/35">
                             {turf.code}
                           </div>
-                          {isSelected && (
+                          {turf.isMaintenanceMode ? (
+                            <div className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold uppercase text-[#111111]">
+                              Maintenance
+                            </div>
+                          ) : isSelected ? (
                             <div className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded bg-[#D4FF3A] px-2.5 py-1 text-[11px] font-extrabold uppercase text-[#111111]">
                               <Check className="h-3.5 w-3.5 stroke-[3]" />
                               Selected
                             </div>
-                          )}
+                          ) : null}
                         </div>
 
                         <div className="mt-4">
@@ -711,6 +858,12 @@ export function BookingPageClient() {
                           <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
                             {turf.description}
                           </p>
+                          {turf.isMaintenanceMode && (
+                            <p className="mt-2 rounded bg-amber-400/15 border border-amber-400/40 px-2.5 py-1.5 text-xs font-semibold text-amber-200">
+                              {turf.maintenanceNote ||
+                                "Temporarily unavailable for maintenance."}
+                            </p>
+                          )}
                         </div>
 
                         <div className="mt-4 grid grid-cols-2 gap-2 text-xs rounded-lg bg-[#0D0D0D] p-3 border border-white/10">
@@ -755,7 +908,7 @@ export function BookingPageClient() {
                               Mon – Fri (Weekday)
                             </span>
                             <span className="font-display text-xl font-extrabold text-[#F5F5F5]">
-                              ₹{turf.hourlyRates.weekdayOffPeak}
+                              ₹{turf.weekdayRate}
                               <span className="text-[11px] font-sans font-normal text-[#A3A3A3]">
                                 /hr
                               </span>
@@ -772,7 +925,7 @@ export function BookingPageClient() {
                               Sat – Sun (Weekend)
                             </span>
                             <span className="font-display text-xl font-extrabold text-[#F5F5F5]">
-                              ₹{turf.hourlyRates.weekendOffPeak}
+                              ₹{turf.weekendRate}
                               <span className="text-[11px] font-sans font-normal text-[#A3A3A3]">
                                 /hr
                               </span>
@@ -914,9 +1067,9 @@ export function BookingPageClient() {
                     <Clock className="h-4 w-4 text-[#D4FF3A]" />
                     <span>Step B — Select Playing Duration</span>
                   </div>
-                  {morningOffer.isActive && (
+                  {featuredMorningOffer && (
                     <span className="text-[11px] text-[#D4FF3A]">
-                      9 AM – 3 PM: Book 1 Hr, Play 2 Hrs at 1-Hr Rate
+                      {featuredMorningOffer.badge}: {featuredMorningOffer.title}
                     </span>
                   )}
                 </div>
@@ -930,8 +1083,8 @@ export function BookingPageClient() {
                     const label = formatDurationLabel(mins);
                     const previewHourly = selectedTurf
                       ? isWeekendSelected
-                        ? selectedTurf.hourlyRates.weekendOffPeak
-                        : selectedTurf.hourlyRates.weekdayOffPeak
+                        ? selectedTurf.weekendRate
+                        : selectedTurf.weekdayRate
                       : null;
                     const baseEstimate = previewHourly
                       ? Math.round((previewHourly * mins) / 60)
@@ -979,7 +1132,14 @@ export function BookingPageClient() {
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#F5F5F5]">
                     <Clock className="h-4 w-4 text-[#D4FF3A]" />
-                    <span>Step C — Select Starting Time (6:00 AM – 12:00 AM)</span>
+                    <span>
+                      Step C — Select Starting Time (
+                      {formatHour12(settings.openingHour24)} –{" "}
+                      {settings.closingHour24 === 24
+                        ? "12:00 AM"
+                        : formatHour12(settings.closingHour24)}
+                      )
+                    </span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#A3A3A3]">
@@ -1024,7 +1184,7 @@ export function BookingPageClient() {
                     ) : slotSyncError ? (
                       <span className="text-red-400">
                         Live availability check failed ({slotSyncError}). Request
-                        mode only — contact {BUSINESS_CONTACT.phoneDisplay} to
+                        mode only — contact {settings.contactPhoneDisplay} to
                         confirm.
                       </span>
                     ) : (
@@ -1047,18 +1207,37 @@ export function BookingPageClient() {
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
-                  {SLOT_START_HOURS.map((hr) => {
+                  {slotStartHours.map((hr) => {
                     const isSelected = selectedStartHour === hr;
-                    const isMorningOfferHour =
-                      morningOffer.isActive &&
-                      hr >= morningOffer.startHour24 &&
-                      hr < morningOffer.endHour24 &&
-                      morningOffer.eligibleSelectedDurationsMinutes.includes(
-                        durationMinutes
-                      );
+                    const targetTurfId = selectedTurfId ?? "turf-1";
+                    const matchedBonusOffer = validActiveOffers.find(
+                      (o) =>
+                        o.ruleType === "bonus_play_duration" &&
+                        isOfferActiveForBooking(o, {
+                          turfId: targetTurfId,
+                          dateIso: activeDateIso,
+                          dayRateType: activeDayRateType,
+                          startHour24: hr,
+                          selectedDurationMinutes: durationMinutes,
+                          closingHour24: settings.closingHour24,
+                        })
+                    );
+                    const matchedAnyOffer = validActiveOffers.some((o) =>
+                      isOfferActiveForBooking(o, {
+                        turfId: targetTurfId,
+                        dateIso: activeDateIso,
+                        dayRateType: activeDayRateType,
+                        startHour24: hr,
+                        selectedDurationMinutes: durationMinutes,
+                        closingHour24: settings.closingHour24,
+                      })
+                    );
 
-                    const effectiveMinsIfChosen = isMorningOfferHour
-                      ? morningOffer.playingDurationMinutes
+                    const effectiveMinsIfChosen = matchedBonusOffer
+                      ? Math.max(
+                          durationMinutes,
+                          matchedBonusOffer.bonusPlayingMinutes ?? 120
+                        )
                       : durationMinutes;
 
                     const isPastHourToday =
@@ -1068,7 +1247,7 @@ export function BookingPageClient() {
                     );
                     const exceedsClosing =
                       hr * 60 + effectiveMinsIfChosen >
-                      PRICING_CONFIG.closingHour24 * 60;
+                      settings.closingHour24 * 60;
 
                     const conflict =
                       selectedTurf !== null
@@ -1083,6 +1262,7 @@ export function BookingPageClient() {
                     const isClosedOrUnavailable =
                       isMaintenance || isPastHourToday || exceedsClosing;
                     const disabled =
+                      isBookingSuspended ||
                       !selectedTurf ||
                       isClosedOrUnavailable ||
                       conflict.overlapsConfirmed ||
@@ -1124,14 +1304,19 @@ export function BookingPageClient() {
                         "bg-amber-400/10 text-amber-200/65 border border-amber-400/25 cursor-not-allowed";
                       subStyle = "text-amber-300/75";
                     } else if (isSelected) {
-                      badge = isMorningOfferHour
+                      badge = matchedBonusOffer
                         ? "Selected • 2 Hrs Play"
                         : "Selected";
                       buttonStyle =
                         "bg-[#D4FF3A] text-[#111111] font-bold border border-[#D4FF3A]";
                       subStyle = "text-[#111111] font-bold";
-                    } else if (isMorningOfferHour) {
+                    } else if (matchedBonusOffer) {
                       badge = "Available • 1=2 Hrs";
+                      buttonStyle =
+                        "bg-[#262626] text-[#F5F5F5] border border-[#D4FF3A]/45 hover:border-[#D4FF3A]";
+                      subStyle = "text-[#D4FF3A]";
+                    } else if (matchedAnyOffer) {
+                      badge = "Available • Offer";
                       buttonStyle =
                         "bg-[#262626] text-[#F5F5F5] border border-[#D4FF3A]/45 hover:border-[#D4FF3A]";
                       subStyle = "text-[#D4FF3A]";
@@ -1364,17 +1549,19 @@ export function BookingPageClient() {
                       CONFIRMED VENUE PRICING
                     </span>
                     <h3 className="mt-1 font-display text-2xl sm:text-3xl font-extrabold uppercase text-[#F5F5F5]">
-                      HOURLY TURF RATES (6 AM – 12 AM)
+                      HOURLY TURF RATES ({settings.openingHoursDisplay})
                     </h3>
                   </div>
-                  <span className="inline-flex items-center gap-1.5 rounded bg-[#0D0D0D] px-3 py-1.5 text-[11px] font-semibold text-[#A3A3A3] border border-white/12 w-fit">
-                    <Sun className="h-3.5 w-3.5 text-[#D4FF3A]" />
-                    <span>Morning Special (9 AM – 3 PM): Book 1 Hr, Play 2 Hrs</span>
-                  </span>
+                  {featuredMorningOffer && (
+                    <span className="inline-flex items-center gap-1.5 rounded bg-[#0D0D0D] px-3 py-1.5 text-[11px] font-semibold text-[#A3A3A3] border border-white/12 w-fit">
+                      <Sun className="h-3.5 w-3.5 text-[#D4FF3A]" />
+                      <span>{featuredMorningOffer.title}</span>
+                    </span>
+                  )}
                 </div>
 
                 <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {TURFS.map((t) => (
+                  {mergedTurfs.map((t) => (
                     <div
                       key={t.id}
                       className="rounded-lg border border-white/12 bg-[#0D0D0D] p-4 space-y-3"
@@ -1391,7 +1578,7 @@ export function BookingPageClient() {
                         <div>
                           <span className="text-[#A3A3A3] block">Mon – Fri</span>
                           <span className="font-display text-2xl font-extrabold text-[#F5F5F5] tabular-nums">
-                            ₹{t.hourlyRates.weekdayOffPeak}
+                            ₹{t.weekdayRate}
                             <span className="text-[11px] font-sans font-normal text-[#A3A3A3]">
                               /hr
                             </span>
@@ -1400,7 +1587,7 @@ export function BookingPageClient() {
                         <div>
                           <span className="text-[#A3A3A3] block">Sat – Sun</span>
                           <span className="font-display text-2xl font-extrabold text-[#D4FF3A] tabular-nums">
-                            ₹{t.hourlyRates.weekendOffPeak}
+                            ₹{t.weekendRate}
                             <span className="text-[11px] font-sans font-normal text-[#A3A3A3]">
                               /hr
                             </span>
@@ -1487,8 +1674,8 @@ export function BookingPageClient() {
                       </div>
                       <span className="text-[11px] text-[#A3A3A3] block mt-0.5">
                         {isWeekendSelected
-                          ? `Weekend Rate: ₹${selectedTurf.hourlyRates.weekendOffPeak}/hr`
-                          : `Weekday Rate: ₹${selectedTurf.hourlyRates.weekdayOffPeak}/hr`}
+                          ? `Weekend Rate: ₹${selectedTurf.weekendRate}/hr`
+                          : `Weekday Rate: ₹${selectedTurf.weekdayRate}/hr`}
                       </span>
                     </div>
                   </div>
@@ -1556,8 +1743,8 @@ export function BookingPageClient() {
                       : selectedTurf
                       ? `₹${
                           isWeekendSelected
-                            ? selectedTurf.hourlyRates.weekendOffPeak
-                            : selectedTurf.hourlyRates.weekdayOffPeak
+                            ? selectedTurf.weekendRate
+                            : selectedTurf.weekdayRate
                         }/hour`
                       : "—"}
                   </dd>
@@ -1648,13 +1835,13 @@ export function BookingPageClient() {
               </span>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <a
-                  href={`tel:${BUSINESS_CONTACT.phoneRaw}`}
+                  href={`tel:${settings.contactPhoneRaw}`}
                   className="font-bold text-[#D4FF3A] hover:underline"
                 >
-                  {BUSINESS_CONTACT.phoneDisplay}
+                  {settings.contactPhoneDisplay}
                 </a>
                 <a
-                  href={BUSINESS_CONTACT.googleMapsUrl}
+                  href={settings.googleMapsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-[#A3A3A3] hover:text-[#F5F5F5]"
@@ -1739,19 +1926,19 @@ export function BookingPageClient() {
               <span className="flex items-center gap-1.5">
                 <Phone className="h-4 w-4 text-[#D4FF3A]" />
                 <a
-                  href={`tel:${BUSINESS_CONTACT.phoneRaw}`}
+                  href={`tel:${settings.contactPhoneRaw}`}
                   className="text-[#F5F5F5] hover:text-[#D4FF3A]"
                 >
-                  {BUSINESS_CONTACT.phoneDisplay}
+                  {settings.contactPhoneDisplay}
                 </a>
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="font-bold text-[#D4FF3A]">@</span>
                 <a
-                  href={`mailto:${BUSINESS_CONTACT.email}`}
+                  href={`mailto:${settings.contactEmail}`}
                   className="text-[#F5F5F5] hover:text-[#D4FF3A]"
                 >
-                  {BUSINESS_CONTACT.email}
+                  {settings.contactEmail}
                 </a>
               </span>
               <Link
@@ -1763,7 +1950,7 @@ export function BookingPageClient() {
             </div>
 
             <a
-              href={BUSINESS_CONTACT.googleMapsUrl}
+              href={settings.googleMapsUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 text-[#D4FF3A] font-semibold hover:underline"

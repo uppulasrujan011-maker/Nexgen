@@ -4,6 +4,7 @@ import {
   createServerSupabaseClient,
   getVerifiedAdmin,
 } from "@/lib/supabase/server";
+import { loadWebsiteConfigWithClient } from "@/lib/supabase/site-config";
 import type { BookingRecord } from "@/lib/supabase/client";
 import { AdminDashboardClient } from "@/components/admin/AdminDashboardClient";
 import { AdminLoginForm } from "@/components/admin/AdminLoginForm";
@@ -34,16 +35,20 @@ async function AdminServerGate() {
   }
 
   const supabase = await createServerSupabaseClient();
-  const { data } = await supabase
-    .from("bookings")
-    .select("*")
-    .order("booking_date", { ascending: true })
-    .order("start_hour", { ascending: true })
-    .order("created_at", { ascending: false });
+  const [{ data }, initialSiteConfig] = await Promise.all([
+    supabase
+      .from("bookings")
+      .select("*")
+      .order("booking_date", { ascending: true })
+      .order("start_hour", { ascending: true })
+      .order("created_at", { ascending: false }),
+    loadWebsiteConfigWithClient(supabase, { includeInactiveOffers: true }),
+  ]);
 
   return (
     <AdminDashboardClient
       initialBookings={(data as BookingRecord[]) ?? []}
+      initialSiteConfig={initialSiteConfig}
       adminEmail={admin.email}
     />
   );

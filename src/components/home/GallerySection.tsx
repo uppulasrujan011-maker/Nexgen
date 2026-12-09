@@ -5,9 +5,24 @@ import Image from "next/image";
 import { X, ZoomIn } from "lucide-react";
 import { GALLERY_ITEMS } from "@/lib/config/site-data";
 import { EditorialReveal } from "@/components/motion/MotionPrimitives";
+import type { ManagedGalleryItem } from "@/types/domain";
 
-export function GallerySection() {
+export function GallerySection({
+  gallery,
+}: {
+  gallery?: ManagedGalleryItem[];
+}) {
   const [activeImage, setActiveImage] = useState<string | null>(null);
+  const items =
+    gallery && gallery.length > 0
+      ? gallery.map((g) => ({
+          id: String(g.id),
+          title: g.title,
+          category: g.category,
+          image: g.imageUrl,
+          alt: g.altText,
+        }))
+      : GALLERY_ITEMS;
 
   return (
     <section id="gallery" className="bg-[#0D0D0D] py-20 sm:py-28 border-t border-white/12">
@@ -29,7 +44,7 @@ export function GallerySection() {
 
         {/* Dynamic Editorial Grid */}
         <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {GALLERY_ITEMS.map((item, index) => (
+          {items.map((item, index) => (
             <EditorialReveal
               key={item.id}
               className={`group relative overflow-hidden rounded-xl border border-white/15 bg-[#262626] cursor-pointer ${

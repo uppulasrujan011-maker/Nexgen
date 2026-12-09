@@ -8,18 +8,29 @@ import { TurfShowcaseSection } from "@/components/home/TurfShowcaseSection";
 import { WhyChooseSection } from "@/components/home/WhyChooseSection";
 import { GallerySection } from "@/components/home/GallerySection";
 import { TestimonialsAndFooterSection } from "@/components/home/TestimonialsAndFooterSection";
+import { DEFAULT_PUBLIC_WEBSITE_CONFIG } from "@/lib/supabase/site-config";
+import type { PublicWebsiteConfig } from "@/types/domain";
 
-export function HomepageClient() {
+export function HomepageClient({
+  initialConfig = DEFAULT_PUBLIC_WEBSITE_CONFIG,
+}: {
+  initialConfig?: PublicWebsiteConfig;
+}) {
+  const { settings, turfs, offers, content, gallery } = initialConfig;
+  const minHourlyRate = Math.min(
+    ...turfs.map((t) => Math.min(t.weekdayRate, t.weekendRate))
+  );
+
   return (
     <div className="min-h-screen w-full overflow-x-hidden bg-[#0D0D0D] text-[#F5F5F5] pb-20 md:pb-0">
-      <Navbar />
+      <Navbar settings={settings} />
       <main>
-        <HeroSection />
-        <TurfShowcaseSection />
-        <WhyChooseSection />
-        <GallerySection />
+        <HeroSection content={content} settings={settings} />
+        <TurfShowcaseSection turfs={turfs} offers={offers} />
+        <WhyChooseSection content={content} />
+        <GallerySection gallery={gallery} />
       </main>
-      <TestimonialsAndFooterSection />
+      <TestimonialsAndFooterSection settings={settings} />
 
       {/* Mobile Sticky Book Now Bar */}
       <div className="fixed bottom-0 inset-x-0 z-40 border-t border-white/15 bg-[#0D0D0D]/95 backdrop-blur-md px-4 py-3 md:hidden">
@@ -29,7 +40,7 @@ export function HomepageClient() {
               Big &amp; Small Turfs
             </span>
             <span className="text-[11px] text-[#A3A3A3] block">
-              From ₹600/hr • 6 AM – 12 AM
+              From ₹{minHourlyRate}/hr • {settings.openingHoursDisplay}
             </span>
           </div>
           <Link

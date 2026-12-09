@@ -8,9 +8,27 @@ import { ArrowRight, CalendarDays, Clock, Trophy } from "lucide-react";
 import { HERO_STATS, SITE_CONTENT } from "@/lib/config/site-data";
 import { EditorialReveal } from "@/components/motion/MotionPrimitives";
 import { CricketBall3D } from "@/components/home/CricketBall3D";
+import type { SiteContentRecord, SiteSettingsRecord } from "@/types/domain";
 
-export function HeroSection() {
+export function HeroSection({
+  content,
+  settings,
+}: {
+  content?: SiteContentRecord;
+  settings?: SiteSettingsRecord;
+}) {
   const { hero } = SITE_CONTENT;
+  const heroHeadingLines = (
+    content?.heroHeading || "YOUR GAME.\nYOUR TURF.\nYOUR RULES."
+  )
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const heroDescription = content?.heroDescription || hero.supportingText;
+  const heroPrimaryCta = content?.heroPrimaryCta || hero.primaryCta;
+  const heroSecondaryCta = content?.heroSecondaryCta || hero.secondaryCta;
+  const announcementText = settings?.announcementText?.trim() || "";
+  const isSiteClosed = settings?.siteStatus === "closed";
   const heroRef = useRef<HTMLElement | null>(null);
 
   const { scrollYProgress } = useScroll({
@@ -51,21 +69,38 @@ export function HeroSection() {
           {/* Left Copy Column */}
           <div className="lg:col-span-7">
             <EditorialReveal>
+              {(isSiteClosed || announcementText) && (
+                <div
+                  className={`mb-4 rounded-md border px-3.5 py-2 text-xs font-semibold ${
+                    isSiteClosed
+                      ? "border-rose-500/45 bg-rose-500/15 text-rose-200"
+                      : "border-[#D4FF3A]/45 bg-[#D4FF3A]/10 text-[#F5F5F5]"
+                  }`}
+                >
+                  {isSiteClosed
+                    ? "Notice: Nexgen Box Cricket is temporarily closed."
+                    : announcementText}
+                </div>
+              )}
+
               <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-[#262626] px-3.5 py-1 text-xs font-bold uppercase tracking-widest text-[#D4FF3A]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#D4FF3A]" />
                 <span>{hero.eyebrow}</span>
               </div>
 
               <h1 className="mt-5 font-display text-6xl sm:text-7xl lg:text-8xl font-extrabold uppercase leading-[0.92] tracking-tight text-[#F5F5F5]">
-                YOUR GAME.
-                <br />
-                <span className="text-[#D4FF3A]">YOUR TURF.</span>
-                <br />
-                YOUR RULES.
+                {heroHeadingLines.map((line, i) => (
+                  <span
+                    key={`${line}-${i}`}
+                    className={`block ${i === 1 ? "text-[#D4FF3A]" : ""}`}
+                  >
+                    {line}
+                  </span>
+                ))}
               </h1>
 
               <p className="mt-5 max-w-xl text-base sm:text-lg font-medium text-[#A3A3A3] leading-relaxed">
-                {hero.supportingText}
+                {heroDescription}
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-4">
@@ -73,14 +108,14 @@ export function HeroSection() {
                   href="/booking"
                   className="inline-flex items-center justify-center gap-2 rounded-md bg-[#D4FF3A] px-7 py-3.5 text-sm font-bold uppercase tracking-wider text-[#111111] transition-colors hover:bg-[#C0EB28] active:scale-95"
                 >
-                  <span>{hero.primaryCta}</span>
+                  <span>{heroPrimaryCta}</span>
                   <ArrowRight className="h-4 w-4" />
                 </Link>
                 <Link
                   href="/#turfs"
                   className="inline-flex items-center justify-center gap-2 rounded-md border border-white/20 bg-[#262626]/80 px-6 py-3.5 text-sm font-semibold uppercase tracking-wider text-[#F5F5F5] transition-colors hover:border-[#D4FF3A] hover:text-[#D4FF3A]"
                 >
-                  {hero.secondaryCta}
+                  {heroSecondaryCta}
                 </Link>
               </div>
             </EditorialReveal>

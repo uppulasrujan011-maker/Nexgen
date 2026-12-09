@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
-  PRICING_CONFIG,
   calculateBookingQuote,
   formatHour12,
 } from "@/lib/config/pricing";
 import { getSupabasePublicEnv } from "@/lib/supabase/server";
+import { getPublicWebsiteConfig } from "@/lib/supabase/site-config";
 import type { TurfId } from "@/types/domain";
 
 // Lightweight burst limiter per phone/IP inside the Node process (paired with Postgres trigger)
@@ -98,6 +98,42 @@ export async function POST(request: Request) {
       );
     }
 
+    const liveConfig = await getPublicWebsiteConfig();
+    if (liveConfig.settings.siteStatus === "closed") {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "The venue website is currently closed. Online bookings are temporarily unavailable.",
+        },
+        { status: 403 }
+      );
+    }
+
+    if (!liveConfig.settings.bookingEnabled) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Online bookings are currently disabled by Nexgen Admin. Please call the venue desk.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const activeTurfCfg = liveConfig.turfs.find((t) => t.id === turfId);
+    if (activeTurfCfg?.isMaintenance) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            activeTurfCfg.maintenanceNote ||
+            `${activeTurfCfg.name} is currently under maintenance and temporarily unavailable.`,
+        },
+        { status: 409 }
+      );
+    }
+
     if (!/^\d{4}-\d{2}-\d{2}$/.test(bookingDate)) {
       return NextResponse.json(
         { ok: false, error: "Please select a valid booking date." },
@@ -115,11 +151,11 @@ export async function POST(request: Request) {
 
     if (
       !Number.isInteger(startHour) ||
-      startHour < PRICING_CONFIG.openingHour24 ||
-      startHour >= PRICING_CONFIG.closingHour24
+      startHour < liveConfig.settings.openingHour24 ||
+      startHour >= liveConfig.settings.closingHour24
     ) {
       return NextResponse.json(
-        { ok: false, error: "Please select a valid starting hour (6 AM – 11 PM)." },
+        { ok: false, error: "Please select a valid starting hour within operating hours." },
         { status: 400 }
       );
     }
@@ -131,9 +167,11 @@ export async function POST(request: Request) {
       );
     }
 
-    if (![60, 120, 180, 240].includes(durationMinutes)) {
+    const allowedDurations =
+      activeTurfCfg?.allowedDurationsMinutes ?? [60, 120, 180, 240];
+    if (!allowedDurations.includes(durationMinutes)) {
       return NextResponse.json(
-        { ok: false, error: "Please select a valid booking duration (1, 2, 3, or 4 hours)." },
+        { ok: false, error: "Please select a permitted booking duration for this turf." },
         { status: 400 }
       );
     }
@@ -167,19 +205,23 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4. Authoritative server-side quote calculation
+    // 4. Authoritative server-side quote calculation from live pricing & offers
     const quote = calculateBookingQuote({
       turfId,
       dateIso: bookingDate,
       startHour24: startHour,
       selectedDurationMinutes: durationMinutes,
+      turfConfig: activeTurfCfg,
+      offers: liveConfig.offers,
+      openingHour24: liveConfig.settings.openingHour24,
+      closingHour24: liveConfig.settings.closingHour24,
     });
 
     if (!quote.isValidSlotWindow) {
       return NextResponse.json(
         {
           ok: false,
-          error: "Selected duration extends past arena closing time (12:00 AM).",
+          error: "Selected duration extends past arena closing time.",
         },
         { status: 400 }
       );

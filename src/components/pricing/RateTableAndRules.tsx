@@ -1,47 +1,48 @@
 "use client";
 
-import { Clock, ShieldAlert, Sun, Moon, Sunrise } from "lucide-react";
+import { Clock, ShieldAlert, Sun } from "lucide-react";
 import { BOOKING_RULES, PRICING_CONFIG } from "@/lib/config/pricing";
 import { TURFS } from "@/lib/config/site-data";
+import type { ManagedOffer, TurfConfigRecord } from "@/types/domain";
 
 interface RateTableAndRulesProps {
   compact?: boolean;
+  turfs?: TurfConfigRecord[];
+  offers?: ManagedOffer[];
 }
 
-export function RateTableAndRules({ compact = false }: RateTableAndRulesProps) {
+export function RateTableAndRules({
+  compact = false,
+  turfs,
+  offers,
+}: RateTableAndRulesProps) {
+  const bigTurfCfg = turfs?.find((t) => t.id === "turf-1");
+  const smallTurfCfg = turfs?.find((t) => t.id === "turf-2");
   const bigTurf = TURFS[0]; // Turf 1 = Big Turf
   const smallTurf = TURFS[1]; // Turf 2 = Small Turf
 
+  const bigWeekday = bigTurfCfg?.weekdayRate ?? bigTurf.hourlyRates.weekdayOffPeak;
+  const bigWeekend = bigTurfCfg?.weekendRate ?? bigTurf.hourlyRates.weekendOffPeak;
+  const smallWeekday =
+    smallTurfCfg?.weekdayRate ?? smallTurf.hourlyRates.weekdayOffPeak;
+  const smallWeekend =
+    smallTurfCfg?.weekendRate ?? smallTurf.hourlyRates.weekendOffPeak;
+
+  const activeOfferLabel =
+    offers && offers.length > 0
+      ? offers[0].title
+      : `Morning Special (${PRICING_CONFIG.morningOffer.scheduleLabel}): Pay 1 Hr, Play 2 Hrs`;
+
   const rows = [
     {
-      label: "Off-Peak (06:00 AM – 04:00 PM)",
-      tag: "Official Board",
-      icon: Sunrise,
-      bigWeekday: `₹${bigTurf.hourlyRates.weekdayOffPeak}`,
-      bigWeekend: `₹${bigTurf.hourlyRates.weekendOffPeak}`,
-      smallWeekday: `₹${smallTurf.hourlyRates.weekdayOffPeak}`,
-      smallWeekend: `₹${smallTurf.hourlyRates.weekendOffPeak}`,
-      isPlaceholder: false,
-    },
-    {
-      label: "Peak Hours (04:00 PM – 07:00 PM)",
-      tag: "Editable Placeholder",
+      label: "All Open Hours (Confirmed Board Tariff)",
+      tag: "Weekday & Weekend Rates",
       icon: Sun,
-      bigWeekday: `₹${bigTurf.hourlyRates.weekdayPeak}`,
-      bigWeekend: `₹${bigTurf.hourlyRates.weekendPeak}`,
-      smallWeekday: `₹${smallTurf.hourlyRates.weekdayPeak}`,
-      smallWeekend: `₹${smallTurf.hourlyRates.weekendPeak}`,
-      isPlaceholder: bigTurf.hourlyRates.isPlaceholderPeakPricing,
-    },
-    {
-      label: "Night Hours (07:00 PM – 12:00 AM)",
-      tag: "Editable Placeholder",
-      icon: Moon,
-      bigWeekday: `₹${bigTurf.hourlyRates.weekdayNight}`,
-      bigWeekend: `₹${bigTurf.hourlyRates.weekendNight}`,
-      smallWeekday: `₹${smallTurf.hourlyRates.weekdayNight}`,
-      smallWeekend: `₹${smallTurf.hourlyRates.weekendNight}`,
-      isPlaceholder: bigTurf.hourlyRates.isPlaceholderNightPricing,
+      bigWeekday: `₹${bigWeekday}`,
+      bigWeekend: `₹${bigWeekend}`,
+      smallWeekday: `₹${smallWeekday}`,
+      smallWeekend: `₹${smallWeekend}`,
+      isPlaceholder: false,
     },
   ];
 
@@ -60,10 +61,7 @@ export function RateTableAndRules({ compact = false }: RateTableAndRulesProps) {
           </div>
           <span className="inline-flex items-center gap-1.5 rounded bg-[#0D0D0D] px-3 py-1.5 text-[11px] font-semibold text-[#A3A3A3] border border-white/12 w-fit">
             <Clock className="h-3.5 w-3.5 text-[#D4FF3A]" />
-            <span>
-              Morning Special ({PRICING_CONFIG.morningOffer.scheduleLabel}): Pay
-              1 Hr, Play 2 Hrs
-            </span>
+            <span>{activeOfferLabel}</span>
           </span>
         </div>
 

@@ -10,54 +10,65 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  FileText,
   Filter,
+  Images,
   IndianRupee,
-  LayoutGrid,
   ListChecks,
   LogOut,
   MessageCircle,
   Phone,
   RefreshCw,
   Search,
+  Settings,
   ShieldCheck,
   Sparkles,
-  Tag,
   Users,
   X,
   XCircle,
 } from "lucide-react";
 import { NexgenLogo } from "@/components/brand/NexgenLogo";
 import {
+  AdminGallerySection,
+  AdminOffersSection,
+  AdminTurfPricingSection,
+  AdminWebsiteContentSection,
+  AdminWebsiteSettingsSection,
+} from "@/components/admin/AdminControlPanelSections";
+import {
   adminCancelBookingAction,
   adminConfirmBookingAction,
+  adminGetControlPanelConfigAction,
   adminListBookingsAction,
   adminRejectBookingAction,
   adminRescheduleBookingAction,
   adminSignOutAction,
 } from "@/app/admin/actions";
-import {
-  BOOKING_RULES,
-  PRICING_CONFIG,
-  calculateBookingQuote,
-  formatHour12,
-} from "@/lib/config/pricing";
-import { BUSINESS_CONTACT, TURFS } from "@/lib/config/site-data";
+import { calculateBookingQuote, formatHour12 } from "@/lib/config/pricing";
 import type { BookingRecord, BookingStatus } from "@/lib/supabase/client";
 import {
   buildAdminStatusWhatsAppUrl,
   normalizeWhatsAppDigits,
 } from "@/lib/whatsapp/links";
-import type { TurfId } from "@/types/domain";
+import type { PublicWebsiteConfig, TurfId } from "@/types/domain";
 
 interface AdminDashboardClientProps {
   initialBookings: BookingRecord[];
+  initialSiteConfig: PublicWebsiteConfig;
   adminEmail: string;
 }
 
-type AdminTab = "bookings" | "schedule" | "pricing";
+type AdminTab =
+  | "bookings"
+  | "schedule"
+  | "offers"
+  | "pricing"
+  | "content"
+  | "gallery"
+  | "settings";
 type StatusFilter = "all" | BookingStatus;
 
-const HOUR_SLOTS = Array.from({ length: 18 }, (_, i) => i + 6); // 6..23 (6 AM - 1 AM)
+const HOUR_SLOTS = Array.from({ length: 18 }, (_, i) => i + 6); // fallback 6..23
 const DURATION_OPTIONS = [
   { minutes: 60, label: "1 Hour" },
   { minutes: 120, label: "2 Hours" },
@@ -65,7 +76,10 @@ const DURATION_OPTIONS = [
   { minutes: 240, label: "4 Hours" },
 ];
 
-function getOccupiedHourIndices(booking: BookingRecord): number[] {
+function getOccupiedHourIndices(
+  booking: BookingRecord,
+  closingHour24 = 24
+): number[] {
   const effectiveHours = Math.max(
     1,
     Math.ceil((booking.effective_playing_minutes || booking.selected_duration_minutes || 60) / 60)
@@ -73,7 +87,7 @@ function getOccupiedHourIndices(booking: BookingRecord): number[] {
   const hours: number[] = [];
   for (let i = 0; i < effectiveHours; i += 1) {
     const h = booking.start_hour + i;
-    if (h < PRICING_CONFIG.closingHour24) {
+    if (h < closingHour24) {
       hours.push(h);
     }
   }
@@ -127,10 +141,13 @@ function StatusBadge({ status }: { status: BookingStatus }) {
 
 export function AdminDashboardClient({
   initialBookings,
+  initialSiteConfig,
   adminEmail,
 }: AdminDashboardClientProps) {
   const router = useRouter();
   const [bookings, setBookings] = useState<BookingRecord[]>(initialBookings);
+  const [siteConfig, setSiteConfig] =
+    useState<PublicWebsiteConfig>(initialSiteConfig);
   const [activeTab, setActiveTab] = useState<AdminTab>("bookings");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [turfFilter, setTurfFilter] = useState<"all" | TurfId>("all");
@@ -266,19 +283,32 @@ export function AdminDashboardClient({
     return availableScheduleDates[0] ?? "";
   }, [scheduleDate, availableScheduleDates]);
 
+  const scheduleHours = useMemo(() => {
+    const open = siteConfig.settings.openingHour24;
+    const close = siteConfig.settings.closingHour24;
+    if (close <= open) return HOUR_SLOTS;
+    return Array.from({ length: close - open }, (_, i) => open + i);
+  }, [siteConfig.settings.openingHour24, siteConfig.settings.closingHour24]);
+
   const rescheduleQuote = useMemo(() => {
     if (!rescheduleDate) return null;
+    const turfCfg = siteConfig.turfs.find((t) => t.id === rescheduleTurfId);
     return calculateBookingQuote({
       turfId: rescheduleTurfId,
       dateIso: rescheduleDate,
       startHour24: rescheduleStartHour,
       selectedDurationMinutes: rescheduleDuration,
+      turfConfig: turfCfg,
+      offers: siteConfig.offers,
+      openingHour24: siteConfig.settings.openingHour24,
+      closingHour24: siteConfig.settings.closingHour24,
     });
   }, [
     rescheduleTurfId,
     rescheduleDate,
     rescheduleStartHour,
     rescheduleDuration,
+    siteConfig,
   ]);
 
   function openDetailModal(booking: BookingRecord) {
@@ -306,12 +336,18 @@ export function AdminDashboardClient({
 
   function handleRefresh() {
     startRefreshTransition(async () => {
-      const res = await adminListBookingsAction();
+      const [res, cfgRes] = await Promise.all([
+        adminListBookingsAction(),
+        adminGetControlPanelConfigAction(),
+      ]);
+      if (cfgRes.ok && cfgRes.config) {
+        setSiteConfig(cfgRes.config);
+      }
       if (res.ok && res.bookings) {
         setBookings(res.bookings);
         setFeedbackBanner({
           type: "success",
-          text: `Synced ${res.bookings.length} booking records from Supabase.`,
+          text: `Synced ${res.bookings.length} booking records and website settings from Supabase.`,
         });
       } else {
         setFeedbackBanner({
@@ -600,19 +636,86 @@ export function AdminDashboardClient({
 
           <button
             type="button"
-            onClick={() => setActiveTab("pricing")}
-            className={`inline-flex items-center gap-2 rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "pricing"
+            onClick={() => setActiveTab("offers")}
+            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "offers"
               ? "bg-[#D4FF3A] text-[#111111]"
               : "text-[#A7B1BC] hover:bg-white/5 hover:text-[#F5F5F5]"
               }`}
           >
-            <LayoutGrid className="h-4 w-4" />
-            Turfs, Rates & Rules
+            <Sparkles className="h-4 w-4" />
+            Offers
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("pricing")}
+            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "pricing"
+              ? "bg-[#D4FF3A] text-[#111111]"
+              : "text-[#A7B1BC] hover:bg-white/5 hover:text-[#F5F5F5]"
+              }`}
+          >
+            <IndianRupee className="h-4 w-4" />
+            Turf Pricing
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("content")}
+            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "content"
+              ? "bg-[#D4FF3A] text-[#111111]"
+              : "text-[#A7B1BC] hover:bg-white/5 hover:text-[#F5F5F5]"
+              }`}
+          >
+            <FileText className="h-4 w-4" />
+            Website Content
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("gallery")}
+            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "gallery"
+              ? "bg-[#D4FF3A] text-[#111111]"
+              : "text-[#A7B1BC] hover:bg-white/5 hover:text-[#F5F5F5]"
+              }`}
+          >
+            <Images className="h-4 w-4" />
+            Gallery
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("settings")}
+            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "settings"
+              ? "bg-[#D4FF3A] text-[#111111]"
+              : "text-[#A7B1BC] hover:bg-white/5 hover:text-[#F5F5F5]"
+              }`}
+          >
+            <Settings className="h-4 w-4" />
+            Website Settings
           </button>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        {siteConfig.missingTables.length > 0 && (
+          <div className="flex items-start gap-3 rounded-sm border border-amber-400/40 bg-amber-400/10 p-4 text-xs text-amber-200">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300 mt-0.5" />
+            <div>
+              <p className="font-bold uppercase tracking-wider text-amber-300">
+                Database Migration Required for Website Control Panel
+              </p>
+              <p className="mt-1">
+                Missing tables in Supabase:{" "}
+                <span className="font-mono text-[#F5F5F5]">
+                  {siteConfig.missingTables.join(", ")}
+                </span>
+                . Run the updated <span className="font-mono">supabase/schema.sql</span> in
+                Supabase Dashboard → SQL Editor to persist offers, pricing, content,
+                gallery, and website settings.
+              </p>
+            </div>
+          </div>
+        )}
         {/* Global Feedback Banner */}
         {feedbackBanner && (
           <div
@@ -1103,7 +1206,7 @@ export function AdminDashboardClient({
               </div>
             ) : (
               <div className="grid gap-6 lg:grid-cols-2">
-                {TURFS.map((turf) => (
+                {siteConfig.turfs.map((turf) => (
                   <div
                     key={turf.id}
                     className="rounded-sm border border-white/10 bg-[#262626] overflow-hidden"
@@ -1123,7 +1226,7 @@ export function AdminDashboardClient({
                     </div>
 
                     <div className="divide-y divide-white/10">
-                      {HOUR_SLOTS.map((hour) => {
+                      {scheduleHours.map((hour) => {
                         const key = `${turf.id}::${effectiveScheduleDate}::${hour}`;
                         const confirmed = slotOccupancyMap.confirmedMap.get(key);
                         const pendings =
@@ -1195,98 +1298,64 @@ export function AdminDashboardClient({
           </section>
         )}
 
-        {/* TAB 3: PRICING & RULES REFERENCE */}
+        {/* TAB 3: OFFERS MANAGEMENT */}
+        {activeTab === "offers" && (
+          <AdminOffersSection
+            siteConfig={siteConfig}
+            onConfigUpdated={(nextCfg, msg) => {
+              setSiteConfig(nextCfg);
+              setFeedbackBanner({ type: "success", text: msg });
+            }}
+            onError={(err) => setFeedbackBanner({ type: "error", text: err })}
+          />
+        )}
+
+        {/* TAB 4: TURF PRICING MANAGEMENT */}
         {activeTab === "pricing" && (
-          <section className="grid gap-6 lg:grid-cols-2">
-            <div className="rounded-sm border border-white/10 bg-[#262626] p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <Tag className="h-4 w-4 text-[#D4FF3A]" />
-                <h2 className="font-display text-xl font-bold uppercase text-[#F5F5F5]">
-                  Active Tariff & Morning Special
-                </h2>
-              </div>
+          <AdminTurfPricingSection
+            siteConfig={siteConfig}
+            onConfigUpdated={(nextCfg, msg) => {
+              setSiteConfig(nextCfg);
+              setFeedbackBanner({ type: "success", text: msg });
+            }}
+            onError={(err) => setFeedbackBanner({ type: "error", text: err })}
+          />
+        )}
 
-              <div className="space-y-3 text-xs">
-                {TURFS.map((t) => {
-                  const rates = PRICING_CONFIG.turfRates[t.id];
-                  return (
-                    <div
-                      key={t.id}
-                      className="rounded-sm border border-white/10 bg-[#0D0D0D] p-3.5"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-display text-base font-bold uppercase text-[#F5F5F5]">
-                          {t.name} ({t.code})
-                        </span>
-                        <span className="text-[#A7B1BC]">{t.dimensionsLabel}</span>
-                      </div>
-                      <div className="mt-2 grid grid-cols-3 gap-2 text-[#A7B1BC]">
-                        <div>
-                          <div className="text-[10px] uppercase">Off-Peak</div>
-                          <div className="font-bold text-[#F5F5F5]">
-                            ₹{rates.weekdayOffPeak} / ₹{rates.weekendOffPeak}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] uppercase">Peak</div>
-                          <div className="font-bold text-[#F5F5F5]">
-                            ₹{rates.weekdayPeak} / ₹{rates.weekendPeak}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] uppercase">Night</div>
-                          <div className="font-bold text-[#F5F5F5]">
-                            ₹{rates.weekdayNight} / ₹{rates.weekendNight}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+        {/* TAB 5: WEBSITE CONTENT MANAGEMENT */}
+        {activeTab === "content" && (
+          <AdminWebsiteContentSection
+            siteConfig={siteConfig}
+            onConfigUpdated={(nextCfg, msg) => {
+              setSiteConfig(nextCfg);
+              setFeedbackBanner({ type: "success", text: msg });
+            }}
+            onError={(err) => setFeedbackBanner({ type: "error", text: err })}
+          />
+        )}
 
-              <div className="rounded-sm border border-[#D4FF3A]/30 bg-[#D4FF3A]/10 p-3.5 text-xs">
-                <div className="font-bold uppercase tracking-wider text-[#D4FF3A]">
-                  {PRICING_CONFIG.morningOffer.badge} —{" "}
-                  {PRICING_CONFIG.morningOffer.scheduleLabel}
-                </div>
-                <p className="mt-1 text-[#F5F5F5]">
-                  {PRICING_CONFIG.morningOffer.description}
-                </p>
-              </div>
-            </div>
+        {/* TAB 6: GALLERY MANAGEMENT */}
+        {activeTab === "gallery" && (
+          <AdminGallerySection
+            siteConfig={siteConfig}
+            onConfigUpdated={(nextCfg, msg) => {
+              setSiteConfig(nextCfg);
+              setFeedbackBanner({ type: "success", text: msg });
+            }}
+            onError={(err) => setFeedbackBanner({ type: "error", text: err })}
+          />
+        )}
 
-            <div className="rounded-sm border border-white/10 bg-[#262626] p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-[#D4FF3A]" />
-                <h2 className="font-display text-xl font-bold uppercase text-[#F5F5F5]">
-                  Venue Rules & Dispatch Contact
-                </h2>
-              </div>
-
-              <div className="space-y-2.5">
-                {BOOKING_RULES.map((rule) => (
-                  <div
-                    key={rule.id}
-                    className="rounded-sm border border-white/10 bg-[#0D0D0D] p-3 text-xs"
-                  >
-                    <div className="flex items-center justify-between font-bold text-[#F5F5F5]">
-                      <span>{rule.title}</span>
-                      <span className="text-[#D4FF3A]">{rule.summary}</span>
-                    </div>
-                    <p className="mt-1 text-[#A7B1BC]">{rule.detail}</p>
-                  </div>
-                ))}
-              </div>
-
-              <div className="rounded-sm border border-white/10 bg-[#0D0D0D] p-3 text-xs text-[#A7B1BC]">
-                Booking Desk WhatsApp:{" "}
-                <span className="font-semibold text-[#F5F5F5]">
-                  {BUSINESS_CONTACT.phoneDisplay}
-                </span>
-              </div>
-            </div>
-          </section>
+        {/* TAB 7: WEBSITE SETTINGS */}
+        {activeTab === "settings" && (
+          <AdminWebsiteSettingsSection
+            siteConfig={siteConfig}
+            onConfigUpdated={(nextCfg, msg) => {
+              setSiteConfig(nextCfg);
+              setFeedbackBanner({ type: "success", text: msg });
+            }}
+            onError={(err) => setFeedbackBanner({ type: "error", text: err })}
+          />
         )}
       </main>
 
@@ -1477,7 +1546,7 @@ export function AdminDashboardClient({
                       }
                       className="w-full rounded-sm border border-white/15 bg-[#262626] px-2.5 py-2 text-xs text-[#F5F5F5]"
                     >
-                      {TURFS.map((t) => (
+                      {siteConfig.turfs.map((t) => (
                         <option key={t.id} value={t.id}>
                           {t.name} ({t.code})
                         </option>
@@ -1508,7 +1577,7 @@ export function AdminDashboardClient({
                       }
                       className="w-full rounded-sm border border-white/15 bg-[#262626] px-2.5 py-2 text-xs text-[#F5F5F5]"
                     >
-                      {HOUR_SLOTS.map((h) => (
+                      {scheduleHours.map((h) => (
                         <option key={h} value={h}>
                           {formatHour12(h)}
                         </option>

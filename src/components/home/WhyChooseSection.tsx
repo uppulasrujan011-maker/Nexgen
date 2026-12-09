@@ -2,8 +2,14 @@
 
 import { CheckCircle2, Shield, Zap, Users, CalendarCheck2 } from "lucide-react";
 import { EditorialReveal } from "@/components/motion/MotionPrimitives";
+import type { SiteContentRecord } from "@/types/domain";
 
-export function WhyChooseSection() {
+export function WhyChooseSection({ content }: { content?: SiteContentRecord }) {
+  const aboutHeading = content?.aboutHeading || "MORE THAN JUST A TURF.";
+  const aboutDescription =
+    content?.aboutDescription ||
+    "Built for players who value true bounce, crisp overhead lighting, and hassle-free slot booking.";
+  const aboutSupporting = content?.aboutSupportingContent || "";
   const features = [
     {
       icon: CheckCircle2,
@@ -64,11 +70,16 @@ export function WhyChooseSection() {
             WHY CHOOSE US
           </p>
           <h2 className="mt-2 font-display text-4xl sm:text-5xl font-extrabold uppercase tracking-tight text-[#F5F5F5]">
-            MORE THAN JUST A TURF.
+            {aboutHeading}
           </h2>
           <p className="mt-3 text-sm sm:text-base text-[#A3A3A3]">
-            Built for players who value true bounce, crisp overhead lighting, and hassle-free slot booking.
+            {aboutDescription}
           </p>
+          {aboutSupporting && (
+            <p className="mt-2 text-xs sm:text-sm text-[#A3A3A3]/80">
+              {aboutSupporting}
+            </p>
+          )}
         </div>
 
         {/* Feature Icons Grid */}

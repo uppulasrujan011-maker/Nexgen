@@ -6,10 +6,37 @@ import { ArrowRight, Check } from "lucide-react";
 import { TURFS } from "@/lib/config/site-data";
 import { EditorialReveal } from "@/components/motion/MotionPrimitives";
 import { RateTableAndRules } from "@/components/pricing/RateTableAndRules";
+import type { ManagedOffer, TurfConfigRecord } from "@/types/domain";
 
-export function TurfShowcaseSection() {
-  const bigTurf = TURFS[0]; // TURF 1 = BIG TURF
-  const smallTurf = TURFS[1]; // TURF 2 = SMALL TURF
+export function TurfShowcaseSection({
+  turfs,
+  offers,
+}: {
+  turfs?: TurfConfigRecord[];
+  offers?: ManagedOffer[];
+}) {
+  const bigCfg = turfs?.find((t) => t.id === "turf-1");
+  const smallCfg = turfs?.find((t) => t.id === "turf-2");
+  const bigTurf = {
+    ...TURFS[0],
+    name: bigCfg?.name ?? TURFS[0].name,
+    description: bigCfg?.description ?? TURFS[0].description,
+    capacityLabel: bigCfg?.capacityLabel ?? TURFS[0].capacityLabel,
+    surfaceType: bigCfg?.surfaceType ?? TURFS[0].surfaceType,
+    isMaintenanceMode: bigCfg?.isMaintenance ?? TURFS[0].isMaintenanceMode,
+    weekdayRate: bigCfg?.weekdayRate ?? TURFS[0].hourlyRates.weekdayOffPeak,
+    weekendRate: bigCfg?.weekendRate ?? TURFS[0].hourlyRates.weekendOffPeak,
+  };
+  const smallTurf = {
+    ...TURFS[1],
+    name: smallCfg?.name ?? TURFS[1].name,
+    description: smallCfg?.description ?? TURFS[1].description,
+    capacityLabel: smallCfg?.capacityLabel ?? TURFS[1].capacityLabel,
+    surfaceType: smallCfg?.surfaceType ?? TURFS[1].surfaceType,
+    isMaintenanceMode: smallCfg?.isMaintenance ?? TURFS[1].isMaintenanceMode,
+    weekdayRate: smallCfg?.weekdayRate ?? TURFS[1].hourlyRates.weekdayOffPeak,
+    weekendRate: smallCfg?.weekendRate ?? TURFS[1].hourlyRates.weekendOffPeak,
+  };
 
   return (
     <section id="turfs" className="bg-[#0D0D0D] py-20 sm:py-28 border-t border-white/12">
@@ -76,14 +103,14 @@ export function TurfShowcaseSection() {
                 </div>
               </div>
 
-              {/* Off-Peak Daytime Pricing */}
+              {/* Confirmed Daily Pricing */}
               <div className="mt-6 grid grid-cols-2 gap-4 rounded-lg border border-white/12 bg-[#0D0D0D] p-4">
                 <div>
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A3A3A3] block">
-                    Mon – Fri (Off-Peak)
+                    Mon – Fri (Weekday)
                   </span>
                   <span className="font-display text-3xl font-extrabold text-[#D4FF3A] mt-0.5 block tabular-nums">
-                    ₹{bigTurf.hourlyRates.weekdayOffPeak}
+                    ₹{bigTurf.weekdayRate}
                     <span className="text-xs font-sans font-normal text-[#A3A3A3]">
                       {" "}
                       / hour
@@ -92,10 +119,10 @@ export function TurfShowcaseSection() {
                 </div>
                 <div className="border-l border-white/12 pl-4">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A3A3A3] block">
-                    Sat – Sun (Off-Peak)
+                    Sat – Sun (Weekend)
                   </span>
                   <span className="font-display text-3xl font-extrabold text-[#F5F5F5] mt-0.5 block tabular-nums">
-                    ₹{bigTurf.hourlyRates.weekendOffPeak}
+                    ₹{bigTurf.weekendRate}
                     <span className="text-xs font-sans font-normal text-[#A3A3A3]">
                       {" "}
                       / hour
@@ -103,6 +130,11 @@ export function TurfShowcaseSection() {
                   </span>
                 </div>
               </div>
+              {bigTurf.isMaintenanceMode && (
+                <div className="mt-3 rounded bg-amber-400/15 border border-amber-400/40 px-3 py-2 text-xs font-semibold text-amber-200">
+                  Temporarily under maintenance
+                </div>
+              )}
 
               {/* Amenities */}
               <div className="mt-5">
@@ -175,14 +207,14 @@ export function TurfShowcaseSection() {
                 </div>
               </div>
 
-              {/* Off-Peak Daytime Pricing */}
+              {/* Confirmed Daily Pricing */}
               <div className="mt-6 grid grid-cols-2 gap-4 rounded-lg border border-white/12 bg-[#0D0D0D] p-4">
                 <div>
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A3A3A3] block">
-                    Mon – Fri (Off-Peak)
+                    Mon – Fri (Weekday)
                   </span>
                   <span className="font-display text-3xl font-extrabold text-[#D4FF3A] mt-0.5 block tabular-nums">
-                    ₹{smallTurf.hourlyRates.weekdayOffPeak}
+                    ₹{smallTurf.weekdayRate}
                     <span className="text-xs font-sans font-normal text-[#A3A3A3]">
                       {" "}
                       / hour
@@ -191,10 +223,10 @@ export function TurfShowcaseSection() {
                 </div>
                 <div className="border-l border-white/12 pl-4">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A3A3A3] block">
-                    Sat – Sun (Off-Peak)
+                    Sat – Sun (Weekend)
                   </span>
                   <span className="font-display text-3xl font-extrabold text-[#F5F5F5] mt-0.5 block tabular-nums">
-                    ₹{smallTurf.hourlyRates.weekendOffPeak}
+                    ₹{smallTurf.weekendRate}
                     <span className="text-xs font-sans font-normal text-[#A3A3A3]">
                       {" "}
                       / hour
@@ -202,6 +234,11 @@ export function TurfShowcaseSection() {
                   </span>
                 </div>
               </div>
+              {smallTurf.isMaintenanceMode && (
+                <div className="mt-3 rounded bg-amber-400/15 border border-amber-400/40 px-3 py-2 text-xs font-semibold text-amber-200">
+                  Temporarily under maintenance
+                </div>
+              )}
 
               {/* Amenities */}
               <div className="mt-5">
@@ -234,7 +271,7 @@ export function TurfShowcaseSection() {
 
         {/* Rate Table & Booking Rules Block */}
         <div className="mt-14">
-          <RateTableAndRules />
+          <RateTableAndRules turfs={turfs} offers={offers} />
         </div>
       </div>
     </section>

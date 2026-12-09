@@ -390,15 +390,45 @@ DECLARE
   v_booking public.bookings;
   v_hours_needed integer;
   v_offset integer;
+  v_open_hr integer := 6;
+  v_close_hr integer := 24;
+  v_site_status text := 'open';
+  v_booking_enabled boolean := true;
+  v_turf_maintenance boolean := false;
 BEGIN
+  -- Respect live website settings & turf maintenance status if configured
+  SELECT site_status, booking_enabled, opening_hour_24, closing_hour_24
+  INTO v_site_status, v_booking_enabled, v_open_hr, v_close_hr
+  FROM public.site_settings
+  WHERE id = 1;
+
+  IF v_site_status = 'closed' THEN
+    RAISE EXCEPTION 'The venue website is currently closed for new bookings.' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF NOT coalesce(v_booking_enabled, true) THEN
+    RAISE EXCEPTION 'Online booking is temporarily disabled by Nexgen Admin.' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT is_maintenance
+  INTO v_turf_maintenance
+  FROM public.turf_configs
+  WHERE id = p_turf_id;
+
+  IF coalesce(v_turf_maintenance, false) THEN
+    RAISE EXCEPTION 'The selected turf is currently under maintenance and temporarily unavailable.' USING ERRCODE = 'P0001';
+  END IF;
+
   IF p_selected_duration_minutes NOT IN (60, 120, 180, 240)
      OR p_effective_playing_minutes NOT IN (60, 120, 180, 240) THEN
     RAISE EXCEPTION 'Please select a valid duration (1, 2, 3, or 4 hours).' USING ERRCODE = 'P0001';
   END IF;
 
   v_hours_needed := GREATEST(1, CEIL(p_effective_playing_minutes / 60.0)::integer);
-  IF p_start_hour < 6 OR p_start_hour + v_hours_needed - 1 > 23 THEN
-    RAISE EXCEPTION 'Selected duration extends past arena closing time (12:00 AM).' USING ERRCODE = 'P0001';
+  IF p_start_hour < coalesce(v_open_hr, 6)
+     OR p_start_hour + v_hours_needed > coalesce(v_close_hr, 24)
+     OR p_start_hour + v_hours_needed - 1 > 23 THEN
+    RAISE EXCEPTION 'Selected duration extends outside operating hours.' USING ERRCODE = 'P0001';
   END IF;
 
   INSERT INTO public.bookings (
@@ -774,6 +804,230 @@ CREATE POLICY "Only admins can manage slot hours"
   TO authenticated
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
+
+-- ============================================================================
+-- 7. Website Control Panel Tables (Settings, Turfs, Offers, Content, Gallery)
+-- ============================================================================
+
+-- 7A. Site Settings (Singleton Row id = 1)
+CREATE TABLE IF NOT EXISTS public.site_settings (
+  id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  site_status text NOT NULL DEFAULT 'open' CHECK (site_status IN ('open', 'closed')),
+  booking_enabled boolean NOT NULL DEFAULT true,
+  opening_hour_24 integer NOT NULL DEFAULT 6 CHECK (opening_hour_24 >= 0 AND opening_hour_24 <= 22),
+  closing_hour_24 integer NOT NULL DEFAULT 24 CHECK (closing_hour_24 > opening_hour_24 AND closing_hour_24 <= 24),
+  announcement_text text NOT NULL DEFAULT '',
+  contact_phone_display text NOT NULL DEFAULT '+91 6303-423885',
+  contact_phone_raw text NOT NULL DEFAULT '916303423885',
+  whatsapp_number text NOT NULL DEFAULT '916303423885',
+  contact_email text NOT NULL DEFAULT 'Nexgenboxcricket@gmail.com',
+  google_maps_url text NOT NULL DEFAULT 'https://maps.app.goo.gl/aASYJATpP8TwpuxX9',
+  opening_hours_display text NOT NULL DEFAULT '06:00 AM – 12:00 AM Daily',
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  updated_by uuid
+);
+
+INSERT INTO public.site_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
+-- 7B. Turf Configurations & Confirmed Weekday/Weekend Pricing
+CREATE TABLE IF NOT EXISTS public.turf_configs (
+  id text PRIMARY KEY CHECK (id IN ('turf-1', 'turf-2')),
+  code text NOT NULL,
+  name text NOT NULL,
+  description text NOT NULL,
+  capacity_label text NOT NULL,
+  surface_type text NOT NULL,
+  weekday_rate integer NOT NULL CHECK (weekday_rate >= 100 AND weekday_rate <= 50000),
+  weekend_rate integer NOT NULL CHECK (weekend_rate >= 100 AND weekend_rate <= 50000),
+  allowed_durations integer[] NOT NULL DEFAULT ARRAY[60, 120, 180, 240],
+  is_maintenance boolean NOT NULL DEFAULT false,
+  maintenance_note text NOT NULL DEFAULT '',
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  updated_by uuid
+);
+
+INSERT INTO public.turf_configs (
+  id, code, name, description, capacity_label, surface_type,
+  weekday_rate, weekend_rate, allowed_durations, is_maintenance
+) VALUES
+(
+  'turf-1',
+  'TURF 1',
+  'Big Turf',
+  'Our flagship full-size indoor box cricket enclosure designed for larger squads, competitive leagues, and high-intensity weekend rivalries.',
+  'Larger Squads & Tournaments',
+  'Pro-Bounce Championship Turf',
+  800,
+  1000,
+  ARRAY[60, 120, 180, 240],
+  false
+),
+(
+  'turf-2',
+  'TURF 2',
+  'Small Turf',
+  'Dedicated second indoor cricket turf tailored for quick evening overs, small-group matches, and focused net rivalries.',
+  'Small Groups & Casual Matches',
+  'High-Density Cricket Turf',
+  600,
+  700,
+  ARRAY[60, 120, 180, 240],
+  false
+)
+ON CONFLICT (id) DO NOTHING;
+
+-- 7C. Promotional Offers (Morning Special seeded & editable)
+CREATE TABLE IF NOT EXISTS public.offers (
+  id text PRIMARY KEY,
+  title text NOT NULL,
+  badge text NOT NULL DEFAULT 'SPECIAL OFFER',
+  description text NOT NULL DEFAULT '',
+  applicable_turf text NOT NULL DEFAULT 'both' CHECK (applicable_turf IN ('both', 'turf-1', 'turf-2')),
+  applicable_days text NOT NULL DEFAULT 'everyday' CHECK (applicable_days IN ('everyday', 'weekday', 'weekend')),
+  start_hour_24 integer NOT NULL DEFAULT 9 CHECK (start_hour_24 >= 0 AND start_hour_24 <= 23),
+  end_hour_24 integer NOT NULL DEFAULT 15 CHECK (end_hour_24 > start_hour_24 AND end_hour_24 <= 24),
+  start_date date,
+  expiry_date date,
+  eligible_durations integer[] NOT NULL DEFAULT ARRAY[60, 120],
+  rule_type text NOT NULL DEFAULT 'bonus_play_duration' CHECK (rule_type IN ('bonus_play_duration', 'percent_off', 'flat_off')),
+  bonus_playing_minutes integer,
+  discount_percent numeric(5, 2),
+  discount_flat integer,
+  is_active boolean NOT NULL DEFAULT true,
+  sort_order integer NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO public.offers (
+  id, title, badge, description, applicable_turf, applicable_days,
+  start_hour_24, end_hour_24, eligible_durations, rule_type,
+  bonus_playing_minutes, is_active, sort_order
+) VALUES (
+  'morning-special',
+  'Morning Special — Book 1 Hour, Play 2 Hours',
+  'MORNING SPECIAL',
+  'Book 1 hour between 9:00 AM and 3:00 PM on any day and play 2 full hours at the applicable 1-hour weekday or weekend rate.',
+  'both',
+  'everyday',
+  9,
+  15,
+  ARRAY[60, 120],
+  'bonus_play_duration',
+  120,
+  true,
+  1
+)
+ON CONFLICT (id) DO NOTHING;
+
+-- 7D. Website Content (Hero + About)
+CREATE TABLE IF NOT EXISTS public.site_content (
+  id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  hero_heading text NOT NULL DEFAULT 'YOUR GAME. YOUR TURF. YOUR RULES.',
+  hero_description text NOT NULL DEFAULT 'Book your match. Bring your squad. Own the pitch.',
+  hero_primary_cta text NOT NULL DEFAULT 'BOOK YOUR TURF',
+  hero_secondary_cta text NOT NULL DEFAULT 'EXPLORE OUR TURFS',
+  about_heading text NOT NULL DEFAULT 'MORE THAN JUST A TURF.',
+  about_description text NOT NULL DEFAULT 'Built for players who value true bounce, crisp overhead lighting, and hassle-free slot booking.',
+  about_supporting_content text NOT NULL DEFAULT 'Nexgen Box Cricket operates two independent indoor turfs (Big Turf & Small Turf) with bright floodlights, perimeter netting, and sideline dugout seating.',
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  updated_by uuid
+);
+
+INSERT INTO public.site_content (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
+-- 7E. Dynamic Gallery Items (Metadata + Supabase Storage paths)
+CREATE TABLE IF NOT EXISTS public.gallery_items (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  title text NOT NULL,
+  category text NOT NULL DEFAULT 'Cricket Matches' CHECK (category IN ('Turf 1', 'Turf 2', 'Cricket Matches', 'Events', 'Facilities')),
+  image_url text NOT NULL,
+  storage_path text,
+  alt_text text NOT NULL DEFAULT 'Nexgen Box Cricket venue photo',
+  sort_order integer NOT NULL DEFAULT 0,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO public.gallery_items (title, category, image_url, storage_path, alt_text, sort_order, is_active)
+SELECT v.title, v.category, v.image_url, NULL, v.alt_text, v.sort_order, true
+FROM (VALUES
+  ('Floodlit Pitch Center', 'Turf 1', '/images/hero-arena.webp', 'Wide floodlit indoor box cricket arena at Nexgen', 1),
+  ('Big Turf (Turf 1) Enclosure', 'Turf 1', '/images/turf-1.webp', 'Big Turf (Turf 1) pitch with sideline seating benches', 2),
+  ('Small Turf (Turf 2) Bowler''s View', 'Turf 2', '/images/turf-2.webp', 'Small Turf (Turf 2) viewed down the wicket line', 3),
+  ('Match Play — In the Spotlight', 'Cricket Matches', '/images/editorial-batsman.webp', 'Cricketer with bat under stadium floodlights', 4),
+  ('Crease & Stumps Detail', 'Cricket Matches', '/images/stumps-detail.webp', 'Timber stumps set along the white crease on artificial turf', 5),
+  ('Evening Squad Session', 'Events', '/images/hero-arena.webp', 'Evening match under overhead LED lights', 6)
+) AS v(title, category, image_url, alt_text, sort_order)
+WHERE NOT EXISTS (SELECT 1 FROM public.gallery_items LIMIT 1);
+
+-- 7F. Grants & RLS for Control Panel Tables
+GRANT SELECT ON public.site_settings, public.turf_configs, public.offers, public.site_content, public.gallery_items TO anon, authenticated;
+GRANT INSERT, UPDATE, DELETE ON public.site_settings, public.turf_configs, public.offers, public.site_content, public.gallery_items TO authenticated;
+
+ALTER TABLE public.site_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.turf_configs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.offers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.site_content ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.gallery_items ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Public can read site settings" ON public.site_settings;
+CREATE POLICY "Public can read site settings" ON public.site_settings FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "Only admins manage site settings" ON public.site_settings;
+CREATE POLICY "Only admins manage site settings" ON public.site_settings FOR ALL TO authenticated USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "Public can read turf configs" ON public.turf_configs;
+CREATE POLICY "Public can read turf configs" ON public.turf_configs FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "Only admins manage turf configs" ON public.turf_configs;
+CREATE POLICY "Only admins manage turf configs" ON public.turf_configs FOR ALL TO authenticated USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "Public can read offers" ON public.offers;
+CREATE POLICY "Public can read offers" ON public.offers FOR SELECT TO anon, authenticated USING (is_active = true OR public.is_admin());
+DROP POLICY IF EXISTS "Only admins manage offers" ON public.offers;
+CREATE POLICY "Only admins manage offers" ON public.offers FOR ALL TO authenticated USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "Public can read site content" ON public.site_content;
+CREATE POLICY "Public can read site content" ON public.site_content FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "Only admins manage site content" ON public.site_content;
+CREATE POLICY "Only admins manage site content" ON public.site_content FOR ALL TO authenticated USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "Public can read gallery items" ON public.gallery_items;
+CREATE POLICY "Public can read gallery items" ON public.gallery_items FOR SELECT TO anon, authenticated USING (is_active = true OR public.is_admin());
+DROP POLICY IF EXISTS "Only admins manage gallery items" ON public.gallery_items;
+CREATE POLICY "Only admins manage gallery items" ON public.gallery_items FOR ALL TO authenticated USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+-- ============================================================================
+-- 8. Supabase Storage Bucket (`gallery`) + Admin-Only Write Policies
+-- ============================================================================
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('gallery', 'gallery', true)
+ON CONFLICT (id) DO UPDATE SET public = true;
+
+DROP POLICY IF EXISTS "Public read gallery images" ON storage.objects;
+CREATE POLICY "Public read gallery images"
+  ON storage.objects FOR SELECT
+  TO anon, authenticated
+  USING (bucket_id = 'gallery');
+
+DROP POLICY IF EXISTS "Only admins upload gallery images" ON storage.objects;
+CREATE POLICY "Only admins upload gallery images"
+  ON storage.objects FOR INSERT
+  TO authenticated
+  WITH CHECK (bucket_id = 'gallery' AND public.is_admin());
+
+DROP POLICY IF EXISTS "Only admins update gallery images" ON storage.objects;
+CREATE POLICY "Only admins update gallery images"
+  ON storage.objects FOR UPDATE
+  TO authenticated
+  USING (bucket_id = 'gallery' AND public.is_admin())
+  WITH CHECK (bucket_id = 'gallery' AND public.is_admin());
+
+DROP POLICY IF EXISTS "Only admins delete gallery images" ON storage.objects;
+CREATE POLICY "Only admins delete gallery images"
+  ON storage.objects FOR DELETE
+  TO authenticated
+  USING (bucket_id = 'gallery' AND public.is_admin());
 
 -- ============================================================================
 -- FIRST ADMIN SETUP (Run after creating your user in Authentication -> Users)

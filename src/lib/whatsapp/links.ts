@@ -18,6 +18,7 @@ export interface BookingRequestData {
   isPlaceholderRate: boolean;
   appliedOfferTitle?: string | null;
   estimatedTotal: number;
+  targetWhatsappNumber?: string;
 }
 
 /**
@@ -59,7 +60,9 @@ export function buildWhatsAppBookingRequestMessage(
  * Never auto-sends; customer manually presses Send.
  */
 export function buildWhatsAppBookingRequestUrl(data: BookingRequestData): string {
-  const number = BUSINESS_CONTACT.whatsappNumber.replace(/\D/g, "");
+  const number = (
+    data.targetWhatsappNumber || BUSINESS_CONTACT.whatsappNumber
+  ).replace(/\D/g, "");
   const message = buildWhatsAppBookingRequestMessage(data);
   return `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
 }
@@ -156,12 +159,15 @@ export interface PrefilledWhatsAppBooking {
   customerName?: string;
   players?: string;
   notes?: string;
+  targetWhatsappNumber?: string;
 }
 
 export function buildWhatsAppBookingUrl(
   details?: PrefilledWhatsAppBooking
 ): string {
-  const number = BUSINESS_CONTACT.whatsappNumber.replace(/\D/g, "");
+  const number = (
+    details?.targetWhatsappNumber || BUSINESS_CONTACT.whatsappNumber
+  ).replace(/\D/g, "");
 
   if (!details || (!details.turfName && !details.date && !details.timeSlot)) {
     const generalMsg = [

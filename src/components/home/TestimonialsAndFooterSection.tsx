@@ -12,8 +12,23 @@ import {
 import { BUSINESS_CONTACT } from "@/lib/config/site-data";
 import { NexgenLogo } from "@/components/brand/NexgenLogo";
 import { buildWhatsAppBookingUrl } from "@/lib/whatsapp/links";
+import type { SiteSettingsRecord } from "@/types/domain";
 
-export function TestimonialsAndFooterSection() {
+export function TestimonialsAndFooterSection({
+  settings,
+}: {
+  settings?: SiteSettingsRecord;
+}) {
+  const phoneDisplay =
+    settings?.contactPhoneDisplay || BUSINESS_CONTACT.phoneDisplay;
+  const phoneRaw = settings?.contactPhoneRaw || BUSINESS_CONTACT.phoneRaw;
+  const whatsappNumber =
+    settings?.whatsappNumber || BUSINESS_CONTACT.whatsappNumber;
+  const email = settings?.contactEmail || BUSINESS_CONTACT.email;
+  const googleMapsUrl =
+    settings?.googleMapsUrl || BUSINESS_CONTACT.googleMapsUrl;
+  const openingHoursDisplay =
+    settings?.openingHoursDisplay || BUSINESS_CONTACT.openingHoursDisplay;
   return (
     <>
       {/* LOCATION & ADDRESS SECTION */}
@@ -53,7 +68,7 @@ export function TestimonialsAndFooterSection() {
                   <div>
                     <span className="font-bold block">Opening Hours</span>
                     <span className="text-xs text-[#A3A3A3] mt-0.5 block">
-                      {BUSINESS_CONTACT.openingHoursDisplay}
+                      {openingHoursDisplay}
                     </span>
                   </div>
                 </div>
@@ -63,10 +78,10 @@ export function TestimonialsAndFooterSection() {
                   <div>
                     <span className="font-bold block">Phone / WhatsApp Desk</span>
                     <a
-                      href={`tel:${BUSINESS_CONTACT.phoneRaw}`}
+                      href={`tel:${phoneRaw}`}
                       className="text-xs text-[#D4FF3A] mt-0.5 block hover:underline"
                     >
-                      {BUSINESS_CONTACT.phoneDisplay}
+                      {phoneDisplay}
                     </a>
                   </div>
                 </div>
@@ -78,10 +93,10 @@ export function TestimonialsAndFooterSection() {
                   <div>
                     <span className="font-bold block">Official Email</span>
                     <a
-                      href={`mailto:${BUSINESS_CONTACT.email}`}
+                      href={`mailto:${email}`}
                       className="text-xs text-[#D4FF3A] mt-0.5 block hover:underline"
                     >
-                      {BUSINESS_CONTACT.email}
+                      {email}
                     </a>
                   </div>
                 </div>
@@ -89,7 +104,7 @@ export function TestimonialsAndFooterSection() {
 
               <div className="mt-6 flex flex-wrap gap-4">
                 <a
-                  href={BUSINESS_CONTACT.googleMapsUrl}
+                  href={googleMapsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 rounded-lg bg-[#D4FF3A] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#111111] transition-colors hover:bg-[#C0EB28]"
@@ -98,7 +113,9 @@ export function TestimonialsAndFooterSection() {
                   <ArrowUpRight className="h-4 w-4" />
                 </a>
                 <a
-                  href={buildWhatsAppBookingUrl()}
+                  href={buildWhatsAppBookingUrl({
+                    targetWhatsappNumber: whatsappNumber,
+                  })}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 rounded-lg border border-white/20 bg-[#262626] px-5 py-2.5 text-xs font-semibold text-[#F5F5F5] hover:border-[#D4FF3A] hover:text-[#D4FF3A]"
@@ -131,7 +148,7 @@ export function TestimonialsAndFooterSection() {
                     </p>
                   </div>
                   <a
-                    href={BUSINESS_CONTACT.googleMapsUrl}
+                    href={googleMapsUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="shrink-0 rounded bg-[#D4FF3A] px-3 py-1.5 text-[11px] font-bold uppercase text-[#111111] hover:bg-[#C0EB28]"
@@ -199,23 +216,25 @@ export function TestimonialsAndFooterSection() {
               <ul className="mt-4 space-y-2.5 text-sm">
                 <li>
                   <a
-                    href={`tel:${BUSINESS_CONTACT.phoneRaw}`}
+                    href={`tel:${phoneRaw}`}
                     className="hover:text-[#D4FF3A] transition-colors"
                   >
-                    Call: {BUSINESS_CONTACT.phoneDisplay}
+                    Call: {phoneDisplay}
                   </a>
                 </li>
                 <li>
                   <a
-                    href={`mailto:${BUSINESS_CONTACT.email}`}
+                    href={`mailto:${email}`}
                     className="hover:text-[#D4FF3A] transition-colors"
                   >
-                    {BUSINESS_CONTACT.email}
+                    {email}
                   </a>
                 </li>
                 <li>
                   <a
-                    href={buildWhatsAppBookingUrl()}
+                    href={buildWhatsAppBookingUrl({
+                      targetWhatsappNumber: whatsappNumber,
+                    })}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="hover:text-[#D4FF3A] transition-colors"
@@ -225,7 +244,7 @@ export function TestimonialsAndFooterSection() {
                 </li>
                 <li className="pt-2 flex flex-wrap items-center gap-4">
                   <a
-                    href={BUSINESS_CONTACT.googleBusinessUrl}
+                    href={googleMapsUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 rounded border border-white/15 bg-[#262626] px-3 py-1.5 text-xs font-semibold text-[#F5F5F5] hover:border-[#D4FF3A] hover:text-[#D4FF3A]"
@@ -285,7 +304,7 @@ export function TestimonialsAndFooterSection() {
               <Link href="/admin" className="hover:text-[#D4FF3A] transition-colors">
                 Admin Management
               </Link>
-              <span>{BUSINESS_CONTACT.openingHoursDisplay}</span>
+              <span>{openingHoursDisplay}</span>
             </div>
           </div>
         </div>

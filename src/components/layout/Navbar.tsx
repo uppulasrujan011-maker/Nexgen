@@ -7,6 +7,7 @@ import { Menu, X, ArrowUpRight, Phone } from "lucide-react";
 import { NexgenLogo } from "@/components/brand/NexgenLogo";
 import { BUSINESS_CONTACT } from "@/lib/config/site-data";
 import { buildWhatsAppBookingUrl } from "@/lib/whatsapp/links";
+import type { SiteSettingsRecord } from "@/types/domain";
 
 const NAV_ITEMS = [
   { label: "Home", href: "/" },
@@ -16,10 +17,15 @@ const NAV_ITEMS = [
   { label: "Contact", href: "/#contact" },
 ];
 
-export function Navbar() {
+export function Navbar({ settings }: { settings?: SiteSettingsRecord }) {
   const [scrolled, setScrolled] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const pathname = usePathname();
+  const phoneRaw = settings?.contactPhoneRaw || BUSINESS_CONTACT.phoneRaw;
+  const phoneDisplay =
+    settings?.contactPhoneDisplay || BUSINESS_CONTACT.phoneDisplay;
+  const whatsappNumber =
+    settings?.whatsappNumber || BUSINESS_CONTACT.whatsappNumber;
 
   useEffect(() => {
     const onScroll = () => {
@@ -82,11 +88,11 @@ export function Navbar() {
           {/* Desktop Right CTA */}
           <div className="hidden md:flex items-center gap-4">
             <a
-              href={`tel:${BUSINESS_CONTACT.phoneRaw}`}
+              href={`tel:${phoneRaw}`}
               className="hidden lg:inline-flex items-center gap-1.5 text-xs font-semibold text-[#F5F5F5] hover:text-[#D4FF3A] transition-colors"
             >
               <Phone className="h-3.5 w-3.5 text-[#D4FF3A]" />
-              <span>{BUSINESS_CONTACT.phoneDisplay}</span>
+              <span>{phoneDisplay}</span>
             </a>
             <Link
               href="/booking"
@@ -169,14 +175,16 @@ export function Navbar() {
                 <ArrowUpRight className="h-4 w-4" />
               </Link>
               <a
-                href={`tel:${BUSINESS_CONTACT.phoneRaw}`}
+                href={`tel:${phoneRaw}`}
                 className="flex w-full items-center justify-center gap-2 rounded-md border border-white/15 bg-[#262626] px-5 py-2.5 text-xs font-semibold text-[#F5F5F5] hover:border-[#D4FF3A]"
               >
                 <Phone className="h-3.5 w-3.5 text-[#D4FF3A]" />
-                <span>{BUSINESS_CONTACT.phoneDisplay}</span>
+                <span>{phoneDisplay}</span>
               </a>
               <a
-                href={buildWhatsAppBookingUrl()}
+                href={buildWhatsAppBookingUrl({
+                  targetWhatsappNumber: whatsappNumber,
+                })}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex w-full items-center justify-center gap-2 rounded-md border border-white/15 bg-[#262626] px-5 py-2.5 text-xs font-semibold text-[#F5F5F5] hover:border-white/30"
