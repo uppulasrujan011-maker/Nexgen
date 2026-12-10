@@ -44,7 +44,10 @@ import {
   adminRescheduleBookingAction,
   adminSignOutAction,
 } from "@/app/admin/actions";
-import { calculateBookingQuote, formatHour12 } from "@/lib/config/pricing";
+import {
+  calculateBookingQuote,
+  formatTime12FromMinutes,
+} from "@/lib/config/pricing";
 import type { BookingRecord, BookingStatus } from "@/lib/supabase/client";
 import {
   buildAdminStatusWhatsAppUrl,
@@ -68,7 +71,7 @@ type AdminTab =
   | "settings";
 type StatusFilter = "all" | BookingStatus;
 
-const HOUR_SLOTS = Array.from({ length: 18 }, (_, i) => i + 6); // fallback 6..23
+const MINUTE_SLOTS = Array.from({ length: 36 }, (_, i) => 360 + i * 30); // fallback 6:00 AM - 11:30 PM
 const DURATION_OPTIONS = [
   { minutes: 60, label: "1 Hour" },
   { minutes: 120, label: "2 Hours" },
@@ -76,22 +79,30 @@ const DURATION_OPTIONS = [
   { minutes: 240, label: "4 Hours" },
 ];
 
-function getOccupiedHourIndices(
+function getOccupiedMinuteIndices(
   booking: BookingRecord,
   closingHour24 = 24
 ): number[] {
-  const effectiveHours = Math.max(
+  const startMin =
+    typeof booking.start_minute === "number"
+      ? booking.start_minute
+      : booking.start_hour * 60;
+  const effectiveHalfHours = Math.max(
     1,
-    Math.ceil((booking.effective_playing_minutes || booking.selected_duration_minutes || 60) / 60)
+    Math.ceil(
+      (booking.effective_playing_minutes ||
+        booking.selected_duration_minutes ||
+        60) / 30
+    )
   );
-  const hours: number[] = [];
-  for (let i = 0; i < effectiveHours; i += 1) {
-    const h = booking.start_hour + i;
-    if (h < closingHour24) {
-      hours.push(h);
+  const mins: number[] = [];
+  for (let i = 0; i < effectiveHalfHours; i += 1) {
+    const m = startMin + i * 30;
+    if (m < closingHour24 * 60) {
+      mins.push(m);
     }
   }
-  return hours;
+  return mins;
 }
 
 function formatTimestamp(iso: string | null): string {
@@ -164,7 +175,7 @@ export function AdminDashboardClient({
   const [isRescheduleOpen, setIsRescheduleOpen] = useState(false);
   const [rescheduleTurfId, setRescheduleTurfId] = useState<TurfId>("turf-1");
   const [rescheduleDate, setRescheduleDate] = useState("");
-  const [rescheduleStartHour, setRescheduleStartHour] = useState(18);
+  const [rescheduleStartMinute, setRescheduleStartMinute] = useState(18 * 60);
   const [rescheduleDuration, setRescheduleDuration] = useState(60);
 
   const [feedbackBanner, setFeedbackBanner] = useState<{
@@ -201,15 +212,15 @@ export function AdminDashboardClient({
     return counts;
   }, [bookings]);
 
-  // Confirmed & Pending overlap index keyed by `${turf_id}::${booking_date}::${hour}`
+  // Confirmed & Pending overlap index keyed by `${turf_id}::${booking_date}::${slotMinute}`
   const slotOccupancyMap = useMemo(() => {
     const confirmedMap = new Map<string, BookingRecord>();
     const pendingMap = new Map<string, BookingRecord[]>();
 
     for (const b of bookings) {
-      const hours = getOccupiedHourIndices(b);
-      for (const h of hours) {
-        const key = `${b.turf_id}::${b.booking_date}::${h}`;
+      const slotMins = getOccupiedMinuteIndices(b);
+      for (const m of slotMins) {
+        const key = `${b.turf_id}::${b.booking_date}::${m}`;
         if (b.status === "confirmed") {
           confirmedMap.set(key, b);
         } else if (b.status === "pending") {
@@ -227,12 +238,12 @@ export function AdminDashboardClient({
     confirmedConflict: BookingRecord | null;
     competingPendingCount: number;
   } {
-    const hours = getOccupiedHourIndices(booking);
+    const slotMins = getOccupiedMinuteIndices(booking);
     let confirmedConflict: BookingRecord | null = null;
     const competingIds = new Set<number>();
 
-    for (const h of hours) {
-      const key = `${booking.turf_id}::${booking.booking_date}::${h}`;
+    for (const m of slotMins) {
+      const key = `${booking.turf_id}::${booking.booking_date}::${m}`;
       const conf = slotOccupancyMap.confirmedMap.get(key);
       if (conf && conf.id !== booking.id) {
         confirmedConflict = conf;
@@ -283,11 +294,12 @@ export function AdminDashboardClient({
     return availableScheduleDates[0] ?? "";
   }, [scheduleDate, availableScheduleDates]);
 
-  const scheduleHours = useMemo(() => {
-    const open = siteConfig.settings.openingHour24;
-    const close = siteConfig.settings.closingHour24;
-    if (close <= open) return HOUR_SLOTS;
-    return Array.from({ length: close - open }, (_, i) => open + i);
+  const scheduleMinuteSlots = useMemo(() => {
+    const openMin = siteConfig.settings.openingHour24 * 60;
+    const closeMin = siteConfig.settings.closingHour24 * 60;
+    if (closeMin <= openMin) return MINUTE_SLOTS;
+    const count = Math.floor((closeMin - openMin) / 30);
+    return Array.from({ length: count }, (_, i) => openMin + i * 30);
   }, [siteConfig.settings.openingHour24, siteConfig.settings.closingHour24]);
 
   const rescheduleQuote = useMemo(() => {
@@ -296,7 +308,8 @@ export function AdminDashboardClient({
     return calculateBookingQuote({
       turfId: rescheduleTurfId,
       dateIso: rescheduleDate,
-      startHour24: rescheduleStartHour,
+      startHour24: Math.floor(rescheduleStartMinute / 60),
+      startMinute: rescheduleStartMinute,
       selectedDurationMinutes: rescheduleDuration,
       turfConfig: turfCfg,
       offers: siteConfig.offers,
@@ -306,7 +319,7 @@ export function AdminDashboardClient({
   }, [
     rescheduleTurfId,
     rescheduleDate,
-    rescheduleStartHour,
+    rescheduleStartMinute,
     rescheduleDuration,
     siteConfig,
   ]);
@@ -317,7 +330,11 @@ export function AdminDashboardClient({
     setIsRescheduleOpen(false);
     setRescheduleTurfId(booking.turf_id);
     setRescheduleDate(booking.booking_date);
-    setRescheduleStartHour(booking.start_hour);
+    setRescheduleStartMinute(
+      typeof booking.start_minute === "number"
+        ? booking.start_minute
+        : booking.start_hour * 60
+    );
     setRescheduleDuration(booking.selected_duration_minutes || 60);
     setFeedbackBanner(null);
   }
@@ -489,7 +506,8 @@ export function AdminDashboardClient({
         bookingId: booking.id,
         turfId: rescheduleTurfId,
         bookingDate: rescheduleDate,
-        startHour: rescheduleStartHour,
+        startHour: Math.floor(rescheduleStartMinute / 60),
+        startMinute: rescheduleStartMinute,
         durationMinutes: rescheduleDuration,
       });
 
@@ -1226,19 +1244,19 @@ export function AdminDashboardClient({
                     </div>
 
                     <div className="divide-y divide-white/10">
-                      {scheduleHours.map((hour) => {
-                        const key = `${turf.id}::${effectiveScheduleDate}::${hour}`;
+                      {scheduleMinuteSlots.map((slotMin) => {
+                        const key = `${turf.id}::${effectiveScheduleDate}::${slotMin}`;
                         const confirmed = slotOccupancyMap.confirmedMap.get(key);
                         const pendings =
                           slotOccupancyMap.pendingMap.get(key) ?? [];
 
                         return (
                           <div
-                            key={hour}
-                            className="flex items-start justify-between gap-3 px-4 py-2.5 text-xs"
+                            key={slotMin}
+                            className="flex items-start justify-between gap-3 px-4 py-2 text-xs"
                           >
                             <div className="w-24 shrink-0 pt-0.5 font-mono font-semibold text-[#A7B1BC]">
-                              {formatHour12(hour)}
+                              {formatTime12FromMinutes(slotMin)}
                             </div>
 
                             <div className="flex-1 space-y-1.5">
@@ -1568,18 +1586,18 @@ export function AdminDashboardClient({
 
                   <div>
                     <label className="block text-[11px] uppercase text-[#A7B1BC] mb-1">
-                      Start Hour
+                      Start Time (30-Min Slots)
                     </label>
                     <select
-                      value={rescheduleStartHour}
+                      value={rescheduleStartMinute}
                       onChange={(e) =>
-                        setRescheduleStartHour(Number(e.target.value))
+                        setRescheduleStartMinute(Number(e.target.value))
                       }
                       className="w-full rounded-sm border border-white/15 bg-[#262626] px-2.5 py-2 text-xs text-[#F5F5F5]"
                     >
-                      {scheduleHours.map((h) => (
-                        <option key={h} value={h}>
-                          {formatHour12(h)}
+                      {scheduleMinuteSlots.map((slotMin) => (
+                        <option key={slotMin} value={slotMin}>
+                          {formatTime12FromMinutes(slotMin)}
                         </option>
                       ))}
                     </select>
@@ -1610,7 +1628,7 @@ export function AdminDashboardClient({
                     <div>
                       <span className="text-[#A7B1BC]">New Slot: </span>
                       <span className="font-semibold text-[#F5F5F5]">
-                        {formatHour12(rescheduleStartHour)} –{" "}
+                        {formatTime12FromMinutes(rescheduleStartMinute)} –{" "}
                         {rescheduleQuote.endTimeFormatted} (
                         {rescheduleQuote.effectivePlayingLabel})
                       </span>

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import {
   calculateBookingQuote,
   formatHour12,
+  formatTime12FromMinutes,
 } from "@/lib/config/pricing";
 import {
   createServerSupabaseClient,
@@ -136,6 +137,7 @@ export async function adminRescheduleBookingAction(params: {
   turfId: TurfId;
   bookingDate: string;
   startHour: number;
+  startMinute?: number;
   durationMinutes: number;
 }): Promise<AdminActionResult> {
   const { admin } = await getVerifiedAdmin();
@@ -148,11 +150,14 @@ export async function adminRescheduleBookingAction(params: {
     includeInactiveOffers: false,
   });
   const turfCfg = siteConfig.turfs.find((t) => t.id === params.turfId);
+  const startMinute = params.startMinute ?? params.startHour * 60;
+  const startHourFloor = Math.floor(startMinute / 60);
 
   const quote = calculateBookingQuote({
     turfId: params.turfId,
     dateIso: params.bookingDate,
-    startHour24: params.startHour,
+    startHour24: startHourFloor,
+    startMinute,
     selectedDurationMinutes: params.durationMinutes,
     turfConfig: turfCfg,
     offers: siteConfig.offers,
@@ -172,8 +177,9 @@ export async function adminRescheduleBookingAction(params: {
     p_turf_id: params.turfId,
     p_turf_name: `${quote.turfName} (${quote.turfCode})`,
     p_booking_date: params.bookingDate,
-    p_start_hour: params.startHour,
-    p_start_time: formatHour12(params.startHour),
+    p_start_hour: startHourFloor,
+    p_start_minute: startMinute,
+    p_start_time: formatTime12FromMinutes(startMinute),
     p_end_time: quote.endTimeFormatted,
     p_selected_duration_minutes: params.durationMinutes,
     p_effective_playing_minutes: quote.effectivePlayingMinutes,

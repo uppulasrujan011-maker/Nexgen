@@ -131,13 +131,17 @@ export function formatHour12(hour24: number): string {
   return `${String(h12).padStart(2, "0")}:00 ${period}`;
 }
 
+export function formatTime12FromMinutes(totalMinutes: number): string {
+  const normalized = ((Math.floor(totalMinutes) % 1440) + 1440) % 1440;
+  const hour24 = Math.floor(normalized / 60);
+  const mins = normalized % 60;
+  const period = hour24 >= 12 ? "PM" : "AM";
+  const h12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${String(h12).padStart(2, "0")}:${String(mins).padStart(2, "0")} ${period}`;
+}
+
 export function formatEndTime(startHour: number, durationMinutes: number): string {
-  const totalMins = startHour * 60 + durationMinutes;
-  const endHour = Math.floor(totalMins / 60) % 24;
-  const endMin = totalMins % 60;
-  const period = endHour >= 12 ? "PM" : "AM";
-  const h12 = endHour % 12 === 0 ? 12 : endHour % 12;
-  return `${String(h12).padStart(2, "0")}:${String(endMin).padStart(2, "0")} ${period}`;
+  return formatTime12FromMinutes(startHour * 60 + durationMinutes);
 }
 
 export function formatDurationLabel(minutes: number): string {
@@ -194,6 +198,7 @@ export function isOfferActiveForBooking(
     dateIso: string;
     dayRateType: DayRateType;
     startHour24: number;
+    startMinute?: number;
     selectedDurationMinutes: number;
     closingHour24: number;
   }
@@ -208,7 +213,8 @@ export function isOfferActiveForBooking(
   ) {
     return false;
   }
-  if (params.startHour24 < offer.startHour24 || params.startHour24 >= offer.endHour24) {
+  const startMins = params.startMinute ?? params.startHour24 * 60;
+  if (startMins < offer.startHour24 * 60 || startMins >= offer.endHour24 * 60) {
     return false;
   }
   if (!offer.eligibleDurations.includes(params.selectedDurationMinutes)) {
@@ -227,7 +233,7 @@ export function isOfferActiveForBooking(
         )
       : params.selectedDurationMinutes;
 
-  return params.startHour24 * 60 + playingMins <= params.closingHour24 * 60;
+  return startMins + playingMins <= params.closingHour24 * 60;
 }
 
 export const DEFAULT_MANAGED_MORNING_OFFER: ManagedOffer = {
@@ -259,6 +265,7 @@ export function calculateBookingQuote(params: {
   turfId: TurfId;
   dateIso: string;
   startHour24: number;
+  startMinute?: number;
   selectedDurationMinutes: number;
   config?: PricingSystemConfig;
   turfConfig?: TurfConfigRecord;
@@ -270,6 +277,7 @@ export function calculateBookingQuote(params: {
     turfId,
     dateIso,
     startHour24,
+    startMinute,
     selectedDurationMinutes,
     config = PRICING_CONFIG,
     turfConfig,
@@ -277,6 +285,9 @@ export function calculateBookingQuote(params: {
     openingHour24 = config.openingHour24,
     closingHour24 = config.closingHour24,
   } = params;
+
+  const startTotalMinutes = startMinute ?? startHour24 * 60;
+  const effectiveHourFloor = Math.floor(startTotalMinutes / 60);
 
   const meta = TURF_META[turfId];
   const rates = config.turfRates[turfId];
@@ -309,7 +320,8 @@ export function calculateBookingQuote(params: {
         turfId,
         dateIso,
         dayRateType,
-        startHour24,
+        startHour24: effectiveHourFloor,
+        startMinute: startTotalMinutes,
         selectedDurationMinutes,
         closingHour24,
       })
@@ -348,13 +360,12 @@ export function calculateBookingQuote(params: {
     }
   }
 
-  const startTotalMinutes = startHour24 * 60;
   const endTotalMinutes = startTotalMinutes + bestEffectivePlayingMinutes;
   const isValidSlotWindow =
-    startHour24 >= openingHour24 &&
+    startTotalMinutes >= openingHour24 * 60 &&
     endTotalMinutes <= closingHour24 * 60;
 
-  const timeBand = getTimeBandForHour(startHour24, config);
+  const timeBand = getTimeBandForHour(effectiveHourFloor, config);
 
   const timeBandLabel =
     dayRateType === "weekend"
@@ -381,7 +392,7 @@ export function calculateBookingQuote(params: {
     appliedOfferTitle: bestOffer ? bestOffer.title : null,
     savingsAmount: bestOffer ? Math.max(0, bestNormalPrice - bestEstimatedTotal) : 0,
     estimatedTotal: bestEstimatedTotal,
-    endTimeFormatted: formatEndTime(startHour24, bestEffectivePlayingMinutes),
+    endTimeFormatted: formatTime12FromMinutes(endTotalMinutes),
     isValidSlotWindow,
   };
 }

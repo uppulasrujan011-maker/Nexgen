@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS public.bookings (
 );
 
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS turf_name text NOT NULL DEFAULT '';
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS start_minute integer;
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS start_time text NOT NULL DEFAULT '';
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS end_time text NOT NULL DEFAULT '';
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS playing_duration_label text NOT NULL DEFAULT '';
@@ -119,9 +120,10 @@ ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT 
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS confirmed_at timestamptz;
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS confirmed_by uuid;
 
--- Backfill normalized phone digits and labels on any pre-existing rows
+-- Backfill start_minute, normalized phone digits and labels on any pre-existing rows
 UPDATE public.bookings
 SET
+  start_minute = COALESCE(start_minute, start_hour * 60),
   customer_phone_digits = regexp_replace(customer_phone, '\D', '', 'g'),
   turf_name = CASE
     WHEN turf_name <> '' THEN turf_name
@@ -137,7 +139,7 @@ SET
     WHEN effective_playing_minutes = 240 THEN '4 Hours'
     ELSE (effective_playing_minutes / 60)::text || ' Hours'
   END
-WHERE customer_phone_digits = '' OR turf_name = '' OR playing_duration_label = '';
+WHERE start_minute IS NULL OR customer_phone_digits = '' OR turf_name = '' OR playing_duration_label = '';
 
 -- Refresh constraints to support 1-4 hour durations and all statuses
 ALTER TABLE public.bookings DROP CONSTRAINT IF EXISTS bookings_status_check;
@@ -206,7 +208,7 @@ CREATE INDEX IF NOT EXISTS bookings_status_created_idx ON public.bookings (statu
 CREATE INDEX IF NOT EXISTS bookings_phone_rate_limit_idx ON public.bookings (customer_phone_digits, created_at DESC);
 
 -- ----------------------------------------------------------------------------
--- 3. Confirmed Slot Hours Table (Zero PII, Confirmed-Only Locking)
+-- 3. Active Slot Locks Table (30-Minute Granularity, Zero PII)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.booked_slot_hours (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -214,11 +216,15 @@ CREATE TABLE IF NOT EXISTS public.booked_slot_hours (
   turf_id text NOT NULL,
   booking_date date NOT NULL,
   slot_hour integer NOT NULL,
+  slot_minute integer,
   status text NOT NULL DEFAULT 'confirmed',
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Drop legacy indexes/triggers before rebuilding active (pending + confirmed) slot locks
+ALTER TABLE public.booked_slot_hours ADD COLUMN IF NOT EXISTS slot_minute integer;
+UPDATE public.booked_slot_hours SET slot_minute = slot_hour * 60 WHERE slot_minute IS NULL;
+
+-- Drop legacy indexes/triggers before rebuilding 30-min active (pending + confirmed) locks
 DROP TRIGGER IF EXISTS trg_sync_booking_slot_hours ON public.bookings;
 DROP FUNCTION IF EXISTS public.sync_booking_slot_hours();
 DROP INDEX IF EXISTS public.booked_slot_hours_active_uniq;
@@ -227,6 +233,7 @@ DROP INDEX IF EXISTS public.booked_slot_hours_confirmed_uniq;
 DROP INDEX IF EXISTS public.booked_slot_hours_confirmed_lookup_idx;
 
 ALTER TABLE public.booked_slot_hours DROP CONSTRAINT IF EXISTS booked_slot_hours_status_check;
+ALTER TABLE public.booked_slot_hours DROP CONSTRAINT IF EXISTS booked_slot_hours_hour_check;
 
 DO $$
 BEGIN
@@ -239,7 +246,13 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'booked_slot_hours_hour_check' AND conrelid = 'public.booked_slot_hours'::regclass
   ) THEN
-    ALTER TABLE public.booked_slot_hours ADD CONSTRAINT booked_slot_hours_hour_check CHECK (slot_hour >= 6 AND slot_hour <= 23);
+    ALTER TABLE public.booked_slot_hours ADD CONSTRAINT booked_slot_hours_hour_check CHECK (slot_hour >= 0 AND slot_hour <= 23);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'booked_slot_hours_minute_check' AND conrelid = 'public.booked_slot_hours'::regclass
+  ) THEN
+    ALTER TABLE public.booked_slot_hours ADD CONSTRAINT booked_slot_hours_minute_check CHECK (slot_minute >= 0 AND slot_minute <= 1410 AND slot_minute % 30 = 0);
   END IF;
 
   IF NOT EXISTS (
@@ -249,30 +262,31 @@ BEGIN
   END IF;
 END $$;
 
--- Atomic overlap prevention: BOTH pending and confirmed slots lock (turf_id, booking_date, slot_hour)
+-- Atomic 30-minute overlap prevention: BOTH pending and confirmed slots lock (turf_id, booking_date, slot_minute)
 CREATE UNIQUE INDEX IF NOT EXISTS booked_slot_hours_active_uniq
-  ON public.booked_slot_hours (turf_id, booking_date, slot_hour)
+  ON public.booked_slot_hours (turf_id, booking_date, slot_minute)
   WHERE status IN ('pending', 'confirmed');
 
 CREATE INDEX IF NOT EXISTS booked_slot_hours_active_lookup_idx
   ON public.booked_slot_hours (turf_id, booking_date)
   WHERE status IN ('pending', 'confirmed');
 
--- Backfill slot locks for any existing active pending/confirmed bookings without rows
-INSERT INTO public.booked_slot_hours (booking_id, turf_id, booking_date, slot_hour, status)
+-- Backfill full 30-minute block locks for all existing active pending/confirmed bookings
+INSERT INTO public.booked_slot_hours (booking_id, turf_id, booking_date, slot_hour, slot_minute, status)
 SELECT
   b.id,
   b.turf_id,
   b.booking_date,
-  b.start_hour + gs.offset_hr,
+  ((COALESCE(b.start_minute, b.start_hour * 60) + gs.offset_half * 30) / 60)::integer,
+  COALESCE(b.start_minute, b.start_hour * 60) + gs.offset_half * 30,
   b.status
 FROM public.bookings b
 CROSS JOIN LATERAL generate_series(
   0,
-  GREATEST(1, CEIL(b.effective_playing_minutes / 60.0)::integer) - 1
-) AS gs(offset_hr)
+  GREATEST(1, CEIL(b.effective_playing_minutes / 30.0)::integer) - 1
+) AS gs(offset_half)
 WHERE b.status IN ('pending', 'confirmed')
-  AND b.start_hour + gs.offset_hr <= 23
+  AND COALESCE(b.start_minute, b.start_hour * 60) + gs.offset_half * 30 <= 1410
 ON CONFLICT DO NOTHING;
 
 -- ----------------------------------------------------------------------------
@@ -294,6 +308,7 @@ BEGIN
   NEW.confirmed_at := NULL;
   NEW.confirmed_by := NULL;
   NEW.updated_at := now();
+  NEW.start_minute := coalesce(NEW.start_minute, NEW.start_hour * 60);
 
   digits := regexp_replace(coalesce(NEW.customer_phone, ''), '\D', '', 'g');
   IF char_length(digits) < 10 OR char_length(digits) > 15 THEN
@@ -318,7 +333,7 @@ BEGIN
   WHERE b.customer_phone_digits = digits
     AND b.turf_id = NEW.turf_id
     AND b.booking_date = NEW.booking_date
-    AND b.start_hour = NEW.start_hour
+    AND coalesce(b.start_minute, b.start_hour * 60) = NEW.start_minute
     AND b.status = 'pending'
     AND b.created_at > now() - interval '10 minutes';
 
@@ -358,8 +373,12 @@ CREATE TRIGGER trg_touch_booking_updated_at
 -- ----------------------------------------------------------------------------
 -- 5. Atomic Public Request & Admin RPC Functions
 -- ----------------------------------------------------------------------------
--- Atomic customer booking creation: saves PENDING request AND locks all occupied
--- slot hours inside a single transaction so simultaneous overlapping requests
+-- Drop legacy 18-arg / 14-arg overloads before creating updated 30-min-aware RPCs
+DROP FUNCTION IF EXISTS public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric);
+DROP FUNCTION IF EXISTS public.admin_reschedule_booking(bigint, text, text, date, integer, text, text, integer, integer, text, text, numeric, text, numeric);
+
+-- Atomic customer booking creation: saves PENDING request AND locks all 30-minute
+-- slot blocks inside a single transaction so simultaneous overlapping requests
 -- cannot both succeed.
 CREATE OR REPLACE FUNCTION public.create_booking_request(
   p_reference_id text,
@@ -379,7 +398,8 @@ CREATE OR REPLACE FUNCTION public.create_booking_request(
   p_pricing_tier text DEFAULT 'weekday',
   p_hourly_rate numeric DEFAULT 800,
   p_applied_offer text DEFAULT NULL,
-  p_estimated_total numeric DEFAULT 800
+  p_estimated_total numeric DEFAULT 800,
+  p_start_minute integer DEFAULT NULL
 )
 RETURNS public.bookings
 LANGUAGE plpgsql
@@ -388,15 +408,16 @@ SET search_path = ''
 AS $$
 DECLARE
   v_booking public.bookings;
-  v_hours_needed integer;
+  v_start_minute integer;
+  v_half_hours integer;
   v_offset integer;
+  v_slot_min integer;
   v_open_hr integer := 6;
   v_close_hr integer := 24;
   v_site_status text := 'open';
   v_booking_enabled boolean := true;
   v_turf_maintenance boolean := false;
 BEGIN
-  -- Respect live website settings & turf maintenance status if configured
   SELECT site_status, booking_enabled, opening_hour_24, closing_hour_24
   INTO v_site_status, v_booking_enabled, v_open_hr, v_close_hr
   FROM public.site_settings
@@ -424,12 +445,15 @@ BEGIN
     RAISE EXCEPTION 'Please select a valid duration (1, 2, 3, or 4 hours).' USING ERRCODE = 'P0001';
   END IF;
 
-  v_hours_needed := GREATEST(1, CEIL(p_effective_playing_minutes / 60.0)::integer);
-  IF p_start_hour < coalesce(v_open_hr, 6)
-     OR p_start_hour + v_hours_needed > coalesce(v_close_hr, 24)
-     OR p_start_hour + v_hours_needed - 1 > 23 THEN
+  v_start_minute := coalesce(p_start_minute, p_start_hour * 60);
+  IF v_start_minute < coalesce(v_open_hr, 6) * 60
+     OR v_start_minute % 30 <> 0
+     OR v_start_minute + p_effective_playing_minutes > coalesce(v_close_hr, 24) * 60
+     OR v_start_minute + p_effective_playing_minutes > 1440 THEN
     RAISE EXCEPTION 'Selected duration extends outside operating hours.' USING ERRCODE = 'P0001';
   END IF;
+
+  v_half_hours := GREATEST(1, CEIL(p_effective_playing_minutes / 30.0)::integer);
 
   INSERT INTO public.bookings (
     reference_id,
@@ -437,6 +461,7 @@ BEGIN
     turf_name,
     booking_date,
     start_hour,
+    start_minute,
     start_time,
     end_time,
     selected_duration_minutes,
@@ -456,7 +481,8 @@ BEGIN
     p_turf_id,
     p_turf_name,
     p_booking_date,
-    p_start_hour,
+    (v_start_minute / 60)::integer,
+    v_start_minute,
     p_start_time,
     p_end_time,
     p_selected_duration_minutes,
@@ -475,24 +501,27 @@ BEGIN
   RETURNING * INTO v_booking;
 
   BEGIN
-    FOR v_offset IN 0..(v_hours_needed - 1) LOOP
+    FOR v_offset IN 0..(v_half_hours - 1) LOOP
+      v_slot_min := v_start_minute + v_offset * 30;
       INSERT INTO public.booked_slot_hours (
         booking_id,
         turf_id,
         booking_date,
         slot_hour,
+        slot_minute,
         status
       ) VALUES (
         v_booking.id,
         p_turf_id,
         p_booking_date,
-        p_start_hour + v_offset,
+        (v_slot_min / 60)::integer,
+        v_slot_min,
         'pending'
       );
     END LOOP;
   EXCEPTION
     WHEN unique_violation THEN
-      RAISE EXCEPTION 'Slot conflict: One or more hours in this time range are already pending review or confirmed.'
+      RAISE EXCEPTION 'Slot conflict: One or more time blocks in this range are already pending review or booked.'
         USING ERRCODE = '23505';
   END;
 
@@ -508,8 +537,10 @@ SET search_path = ''
 AS $$
 DECLARE
   v_booking public.bookings;
-  v_hours_needed integer;
+  v_start_minute integer;
+  v_half_hours integer;
   v_offset integer;
+  v_slot_min integer;
 BEGIN
   IF NOT public.is_admin() THEN
     RAISE EXCEPTION 'Unauthorized: admin access required.' USING ERRCODE = '42501';
@@ -529,23 +560,25 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
 
-  v_hours_needed := GREATEST(1, CEIL(v_booking.effective_playing_minutes / 60.0)::integer);
+  v_start_minute := coalesce(v_booking.start_minute, v_booking.start_hour * 60);
+  v_half_hours := GREATEST(1, CEIL(v_booking.effective_playing_minutes / 30.0)::integer);
 
-  IF v_booking.start_hour + v_hours_needed - 1 > 23 THEN
+  IF v_start_minute + v_booking.effective_playing_minutes > 1440 THEN
     RAISE EXCEPTION 'Invalid slot window extends past arena closing time (12:00 AM).' USING ERRCODE = 'P0001';
   END IF;
 
-  -- Clean any stale slot rows for this booking ID before inserting confirmed hours
+  -- Clean stale slot rows for this booking ID before inserting confirmed 30-min blocks
   DELETE FROM public.booked_slot_hours WHERE booking_id = p_booking_id;
 
   BEGIN
-    FOR v_offset IN 0..(v_hours_needed - 1) LOOP
-      INSERT INTO public.booked_slot_hours (booking_id, turf_id, booking_date, slot_hour, status)
-      VALUES (p_booking_id, v_booking.turf_id, v_booking.booking_date, v_booking.start_hour + v_offset, 'confirmed');
+    FOR v_offset IN 0..(v_half_hours - 1) LOOP
+      v_slot_min := v_start_minute + v_offset * 30;
+      INSERT INTO public.booked_slot_hours (booking_id, turf_id, booking_date, slot_hour, slot_minute, status)
+      VALUES (p_booking_id, v_booking.turf_id, v_booking.booking_date, (v_slot_min / 60)::integer, v_slot_min, 'confirmed');
     END LOOP;
   EXCEPTION
     WHEN unique_violation THEN
-      RAISE EXCEPTION 'Slot conflict: Another CONFIRMED booking already occupies one or more hours of this time window.'
+      RAISE EXCEPTION 'Slot conflict: Another CONFIRMED booking already occupies one or more slots of this time window.'
         USING ERRCODE = '23505';
   END;
 
@@ -657,7 +690,8 @@ CREATE OR REPLACE FUNCTION public.admin_reschedule_booking(
   p_pricing_tier text,
   p_hourly_rate numeric,
   p_applied_offer text,
-  p_estimated_total numeric
+  p_estimated_total numeric,
+  p_start_minute integer DEFAULT NULL
 )
 RETURNS public.bookings
 LANGUAGE plpgsql
@@ -666,8 +700,10 @@ SET search_path = ''
 AS $$
 DECLARE
   v_booking public.bookings;
-  v_hours_needed integer;
+  v_start_minute integer;
+  v_half_hours integer;
   v_offset integer;
+  v_slot_min integer;
 BEGIN
   IF NOT public.is_admin() THEN
     RAISE EXCEPTION 'Unauthorized: admin access required.' USING ERRCODE = '42501';
@@ -686,17 +722,19 @@ BEGIN
     RAISE EXCEPTION 'Only PENDING or CONFIRMED bookings can be rescheduled.' USING ERRCODE = 'P0001';
   END IF;
 
-  v_hours_needed := GREATEST(1, CEIL(p_effective_playing_minutes / 60.0)::integer);
-  IF p_start_hour + v_hours_needed - 1 > 23 THEN
+  v_start_minute := coalesce(p_start_minute, p_start_hour * 60);
+  v_half_hours := GREATEST(1, CEIL(p_effective_playing_minutes / 30.0)::integer);
+  IF v_start_minute + p_effective_playing_minutes > 1440 THEN
     RAISE EXCEPTION 'Rescheduled slot extends past closing time (12:00 AM).' USING ERRCODE = 'P0001';
   END IF;
 
-  -- Lock new hours atomically for both pending and confirmed bookings
+  -- Lock new 30-min blocks atomically for both pending and confirmed bookings
   DELETE FROM public.booked_slot_hours WHERE booking_id = p_booking_id;
   BEGIN
-    FOR v_offset IN 0..(v_hours_needed - 1) LOOP
-      INSERT INTO public.booked_slot_hours (booking_id, turf_id, booking_date, slot_hour, status)
-      VALUES (p_booking_id, p_turf_id, p_booking_date, p_start_hour + v_offset, v_booking.status);
+    FOR v_offset IN 0..(v_half_hours - 1) LOOP
+      v_slot_min := v_start_minute + v_offset * 30;
+      INSERT INTO public.booked_slot_hours (booking_id, turf_id, booking_date, slot_hour, slot_minute, status)
+      VALUES (p_booking_id, p_turf_id, p_booking_date, (v_slot_min / 60)::integer, v_slot_min, v_booking.status);
     END LOOP;
   EXCEPTION
     WHEN unique_violation THEN
@@ -709,7 +747,8 @@ BEGIN
     turf_id = p_turf_id,
     turf_name = p_turf_name,
     booking_date = p_booking_date,
-    start_hour = p_start_hour,
+    start_hour = (v_start_minute / 60)::integer,
+    start_minute = v_start_minute,
     start_time = p_start_time,
     end_time = p_end_time,
     selected_duration_minutes = p_selected_duration_minutes,
@@ -738,11 +777,11 @@ REVOKE ALL ON public.bookings FROM anon;
 GRANT SELECT, INSERT, UPDATE ON public.bookings TO authenticated;
 
 REVOKE ALL ON public.booked_slot_hours FROM anon;
-GRANT SELECT (turf_id, booking_date, slot_hour, status) ON public.booked_slot_hours TO anon;
+GRANT SELECT (turf_id, booking_date, slot_hour, slot_minute, status) ON public.booked_slot_hours TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.booked_slot_hours TO authenticated;
 
-REVOKE ALL ON FUNCTION public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric, integer) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.admin_confirm_booking(bigint) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_confirm_booking(bigint) TO authenticated;
@@ -753,8 +792,8 @@ GRANT EXECUTE ON FUNCTION public.admin_reject_booking(bigint, text) TO authentic
 REVOKE ALL ON FUNCTION public.admin_cancel_booking(bigint, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_cancel_booking(bigint, text) TO authenticated;
 
-REVOKE ALL ON FUNCTION public.admin_reschedule_booking(bigint, text, text, date, integer, text, text, integer, integer, text, text, numeric, text, numeric) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.admin_reschedule_booking(bigint, text, text, date, integer, text, text, integer, integer, text, text, numeric, text, numeric) TO authenticated;
+REVOKE ALL ON FUNCTION public.admin_reschedule_booking(bigint, text, text, date, integer, text, text, integer, integer, text, text, numeric, text, numeric, integer) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_reschedule_booking(bigint, text, text, date, integer, text, text, integer, integer, text, text, numeric, text, numeric, integer) TO authenticated;
 
 ALTER TABLE public.bookings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.booked_slot_hours ENABLE ROW LEVEL SECURITY;

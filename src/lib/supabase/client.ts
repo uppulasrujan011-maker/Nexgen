@@ -10,6 +10,7 @@ export interface BookingRecord {
   turf_name: string;
   booking_date: string;
   start_hour: number;
+  start_minute?: number | null;
   start_time: string;
   end_time: string;
   selected_duration_minutes: number;
@@ -33,11 +34,14 @@ export interface BookingRecord {
 
 export interface ActiveSlotHourRow {
   slot_hour: number;
+  slot_minute?: number | null;
   status: "pending" | "confirmed";
 }
 
 export interface SlotAvailabilityResult {
   configured: boolean;
+  pendingMinutes: number[];
+  confirmedMinutes: number[];
   pendingHours: number[];
   confirmedHours: number[];
   error: string | null;
@@ -47,6 +51,7 @@ export interface SubmitBookingInput {
   turfId: TurfId;
   bookingDate: string;
   startHour: number;
+  startMinute?: number;
   durationMinutes: number;
   customerName: string;
   customerPhone: string;
@@ -101,44 +106,79 @@ export async function fetchSlotAvailability(
   if (!client) {
     return {
       configured: false,
+      pendingMinutes: [],
+      confirmedMinutes: [],
       pendingHours: [],
       confirmedHours: [],
       error: null,
     };
   }
 
-  const { data, error } = await client
+  const primary = await client
     .from("booked_slot_hours")
-    .select("slot_hour, status")
+    .select("slot_hour, slot_minute, status")
     .eq("turf_id", turfId)
     .eq("booking_date", bookingDateIso)
     .in("status", ["pending", "confirmed"]);
 
+  let rowsData = primary.data as ActiveSlotHourRow[] | null;
+  let error = primary.error;
+
+  // Graceful fallback if DB hasn't yet run the slot_minute schema upgrade
+  if (
+    error &&
+    (error.code === "42703" ||
+      error.code === "PGRST204" ||
+      error.message.includes("slot_minute"))
+  ) {
+    const legacy = await client
+      .from("booked_slot_hours")
+      .select("slot_hour, status")
+      .eq("turf_id", turfId)
+      .eq("booking_date", bookingDateIso)
+      .in("status", ["pending", "confirmed"]);
+    rowsData = legacy.data as ActiveSlotHourRow[] | null;
+    error = legacy.error;
+  }
+
   if (error) {
     return {
       configured: true,
+      pendingMinutes: [],
+      confirmedMinutes: [],
       pendingHours: [],
       confirmedHours: [],
       error: error.message,
     };
   }
 
-  const rows = (data as ActiveSlotHourRow[] | null) ?? [];
-  const pendingSet = new Set<number>();
-  const confirmedSet = new Set<number>();
+  const rows = rowsData ?? [];
+  const pendingMinSet = new Set<number>();
+  const confirmedMinSet = new Set<number>();
+  const pendingHrSet = new Set<number>();
+  const confirmedHrSet = new Set<number>();
 
   for (const row of rows) {
+    const minsList =
+      typeof row.slot_minute === "number"
+        ? [row.slot_minute]
+        : [row.slot_hour * 60, row.slot_hour * 60 + 30];
+
     if (row.status === "confirmed") {
-      confirmedSet.add(row.slot_hour);
+      confirmedHrSet.add(row.slot_hour);
+      for (const m of minsList) confirmedMinSet.add(m);
     } else if (row.status === "pending") {
-      pendingSet.add(row.slot_hour);
+      pendingHrSet.add(row.slot_hour);
+      for (const m of minsList) pendingMinSet.add(m);
     }
   }
 
   return {
     configured: true,
-    pendingHours: Array.from(pendingSet),
-    confirmedHours: Array.from(confirmedSet),
+    pendingMinutes: Array.from(pendingMinSet),
+    confirmedMinutes: Array.from(confirmedMinSet),
+    pendingHours: Array.from(pendingHrSet),
+    confirmedHours: Array.from(confirmedHrSet),
     error: null,
   };
 }

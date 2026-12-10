@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
   calculateBookingQuote,
-  formatHour12,
+  formatTime12FromMinutes,
 } from "@/lib/config/pricing";
 import { getSupabasePublicEnv } from "@/lib/supabase/server";
 import { getPublicWebsiteConfig } from "@/lib/supabase/site-config";
@@ -34,14 +34,16 @@ function getTodayKolkataIso(): string {
   }).format(new Date());
 }
 
-function getCurrentKolkataHour24(): number {
-  const hourStr = new Intl.DateTimeFormat("en-US", {
+function getCurrentKolkataMinutes(): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Kolkata",
     hour: "2-digit",
+    minute: "2-digit",
     hour12: false,
-  }).format(new Date());
-  const parsed = Number(hourStr);
-  return Number.isNaN(parsed) ? 0 : parsed % 24;
+  }).formatToParts(new Date());
+  const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0) % 24;
+  const m = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+  return (Number.isNaN(h) ? 0 : h) * 60 + (Number.isNaN(m) ? 0 : m);
 }
 
 function generateBookingReference(): string {
@@ -79,6 +81,10 @@ export async function POST(request: Request) {
     const bookingDate =
       typeof body.bookingDate === "string" ? body.bookingDate.trim() : "";
     const startHour = Number(body.startHour);
+    const startMinute =
+      body.startMinute !== undefined && body.startMinute !== null
+        ? Number(body.startMinute)
+        : startHour * 60;
     const durationMinutes = Number(body.durationMinutes);
     const customerName =
       typeof body.customerName === "string" ? body.customerName.trim() : "";
@@ -150,17 +156,18 @@ export async function POST(request: Request) {
     }
 
     if (
-      !Number.isInteger(startHour) ||
-      startHour < liveConfig.settings.openingHour24 ||
-      startHour >= liveConfig.settings.closingHour24
+      !Number.isInteger(startMinute) ||
+      startMinute % 30 !== 0 ||
+      startMinute < liveConfig.settings.openingHour24 * 60 ||
+      startMinute >= liveConfig.settings.closingHour24 * 60
     ) {
       return NextResponse.json(
-        { ok: false, error: "Please select a valid starting hour within operating hours." },
+        { ok: false, error: "Please select a valid 30-minute starting time within operating hours." },
         { status: 400 }
       );
     }
 
-    if (bookingDate === todayKolkata && startHour < getCurrentKolkataHour24()) {
+    if (bookingDate === todayKolkata && startMinute < getCurrentKolkataMinutes()) {
       return NextResponse.json(
         { ok: false, error: "Past time slots for today cannot be selected." },
         { status: 400 }
@@ -205,11 +212,14 @@ export async function POST(request: Request) {
       );
     }
 
+    const startHourFloor = Math.floor(startMinute / 60);
+
     // 4. Authoritative server-side quote calculation from live pricing & offers
     const quote = calculateBookingQuote({
       turfId,
       dateIso: bookingDate,
-      startHour24: startHour,
+      startHour24: startHourFloor,
+      startMinute,
       selectedDurationMinutes: durationMinutes,
       turfConfig: activeTurfCfg,
       offers: liveConfig.offers,
@@ -232,23 +242,48 @@ export async function POST(request: Request) {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    // 5. Check active (pending OR confirmed) slot availability on the server
-    const hoursNeeded = Math.max(
+    // 5. Check active (pending OR confirmed) 30-minute slot availability on the server
+    const halfHoursNeeded = Math.max(
       1,
-      Math.ceil(quote.effectivePlayingMinutes / 60)
+      Math.ceil(quote.effectivePlayingMinutes / 30)
     );
-    const requestedHours = Array.from(
-      { length: hoursNeeded },
-      (_, idx) => startHour + idx
+    const requestedSlotMinutes = Array.from(
+      { length: halfHoursNeeded },
+      (_, idx) => startMinute + idx * 30
     );
 
-    const { data: activeConflicts, error: checkErr } = await supabase
+    let { data: activeConflicts, error: checkErr } = await supabase
       .from("booked_slot_hours")
-      .select("slot_hour, status")
+      .select("slot_minute, status")
       .eq("turf_id", turfId)
       .eq("booking_date", bookingDate)
       .in("status", ["pending", "confirmed"])
-      .in("slot_hour", requestedHours);
+      .in("slot_minute", requestedSlotMinutes);
+
+    // Graceful fallback if DB hasn't been upgraded with `slot_minute` yet
+    if (
+      checkErr &&
+      (checkErr.code === "42703" ||
+        checkErr.code === "PGRST204" ||
+        checkErr.message.includes("slot_minute"))
+    ) {
+      const requestedHours = Array.from(
+        new Set(requestedSlotMinutes.map((m) => Math.floor(m / 60)))
+      );
+      const legacyCheck = await supabase
+        .from("booked_slot_hours")
+        .select("slot_hour, status")
+        .eq("turf_id", turfId)
+        .eq("booking_date", bookingDate)
+        .in("status", ["pending", "confirmed"])
+        .in("slot_hour", requestedHours);
+      activeConflicts =
+        legacyCheck.data?.map((r) => ({
+          slot_minute: r.slot_hour * 60,
+          status: r.status,
+        })) ?? null;
+      checkErr = legacyCheck.error;
+    }
 
     if (checkErr) {
       return NextResponse.json(
@@ -267,16 +302,16 @@ export async function POST(request: Request) {
           ok: false,
           conflict: true,
           error: hasConfirmed
-            ? "One or more hours in this time range are already BOOKED. Please choose another time."
-            : "One or more hours in this time range are currently PENDING review by another customer. Please choose another time.",
+            ? "One or more time slots in this range are already BOOKED. Please choose another time."
+            : "One or more time slots in this range are currently PENDING review by another customer. Please choose another time.",
         },
         { status: 409 }
       );
     }
 
-    // 6. Atomically save booking request (PENDING) & lock all occupied hours in Postgres
+    // 6. Atomically save booking request (PENDING) & lock all 30-min blocks in Postgres
     const referenceId = generateBookingReference();
-    const startTimeFormatted = formatHour12(startHour);
+    const startTimeFormatted = formatTime12FromMinutes(startMinute);
     const turfDisplayName = `${quote.turfName} (${quote.turfCode})`;
 
     const { error: insertError } = await supabase.rpc("create_booking_request", {
@@ -284,7 +319,8 @@ export async function POST(request: Request) {
       p_turf_id: turfId,
       p_turf_name: turfDisplayName,
       p_booking_date: bookingDate,
-      p_start_hour: startHour,
+      p_start_hour: startHourFloor,
+      p_start_minute: startMinute,
       p_start_time: startTimeFormatted,
       p_end_time: quote.endTimeFormatted,
       p_selected_duration_minutes: durationMinutes,

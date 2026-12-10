@@ -28,6 +28,7 @@ import {
   calculateBookingQuote,
   formatDurationLabel,
   formatHour12,
+  formatTime12FromMinutes,
   getDayRateTypeFromIso,
   isOfferActiveForBooking,
 } from "@/lib/config/pricing";
@@ -56,10 +57,11 @@ interface DayOption {
   fullLabel: string;
 }
 
-function buildOperatingStartHours(openHr: number, closeHr: number): number[] {
+function buildOperatingHalfHourSlots(openHr: number, closeHr: number): number[] {
   const safeOpen = Math.max(0, Math.min(22, openHr));
   const safeClose = Math.max(safeOpen + 1, Math.min(24, closeHr));
-  return Array.from({ length: safeClose - safeOpen }, (_, idx) => safeOpen + idx);
+  const totalSlots = (safeClose - safeOpen) * 2;
+  return Array.from({ length: totalSlots }, (_, idx) => safeOpen * 60 + idx * 30);
 }
 
 function buildUpcomingKolkataDays(count = 21): DayOption[] {
@@ -133,14 +135,16 @@ function formatCustomDateLabel(dateIso: string): string {
   }).format(parsed);
 }
 
-function getCurrentKolkataHour24(): number {
-  const hourStr = new Intl.DateTimeFormat("en-US", {
+function getCurrentKolkataMinutes(): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Kolkata",
     hour: "2-digit",
+    minute: "2-digit",
     hour12: false,
-  }).format(new Date());
-  const parsed = Number(hourStr);
-  return Number.isNaN(parsed) ? 0 : parsed % 24;
+  }).formatToParts(new Date());
+  const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0) % 24;
+  const m = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+  return (Number.isNaN(h) ? 0 : h) * 60 + (Number.isNaN(m) ? 0 : m);
 }
 
 const emptySubscribe = () => () => {};
@@ -179,8 +183,9 @@ export function BookingPageClient({
     });
   }, [configTurfs]);
 
-  const slotStartHours = useMemo(
-    () => buildOperatingStartHours(settings.openingHour24, settings.closingHour24),
+  const slotStartMinutes = useMemo(
+    () =>
+      buildOperatingHalfHourSlots(settings.openingHour24, settings.closingHour24),
     [settings.openingHour24, settings.closingHour24]
   );
 
@@ -197,13 +202,13 @@ export function BookingPageClient({
 
   const [selectedDateIso, setSelectedDateIso] = useState<string>("");
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
-  const [selectedStartHour, setSelectedStartHour] = useState<number | null>(
+  const [selectedStartMinute, setSelectedStartMinute] = useState<number | null>(
     null
   );
 
-  // Live active slot hours from shared database (both pending + confirmed lock ranges)
-  const [pendingHours, setPendingHours] = useState<number[]>([]);
-  const [confirmedHours, setConfirmedHours] = useState<number[]>([]);
+  // Live active 30-minute slot locks from shared database (pending + confirmed)
+  const [pendingMinutes, setPendingMinutes] = useState<number[]>([]);
+  const [confirmedMinutes, setConfirmedMinutes] = useState<number[]>([]);
   const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
   const [slotSyncError, setSlotSyncError] = useState<string | null>(null);
   const [durationNotice, setDurationNotice] = useState<string | null>(null);
@@ -231,8 +236,8 @@ export function BookingPageClient({
   const activeDateIso = selectedDateIso || (days[0]?.iso ?? "");
   const todayIso = days[0]?.iso ?? "";
   const isTodaySelected = Boolean(todayIso && activeDateIso === todayIso);
-  const currentKolkataHour24 = useMemo(
-    () => (isClient ? getCurrentKolkataHour24() : 0),
+  const currentKolkataMinutes = useMemo(
+    () => (isClient ? getCurrentKolkataMinutes() : 0),
     [isClient]
   );
   const activeDayOption = days.find((d) => d.iso === activeDateIso);
@@ -277,11 +282,11 @@ export function BookingPageClient({
       setLoadingSlots(false);
       if (res.error) {
         setSlotSyncError(res.error);
-        setPendingHours([]);
-        setConfirmedHours([]);
+        setPendingMinutes([]);
+        setConfirmedMinutes([]);
       } else {
-        setPendingHours(res.pendingHours);
-        setConfirmedHours(res.confirmedHours);
+        setPendingMinutes(res.pendingMinutes);
+        setConfirmedMinutes(res.confirmedMinutes);
       }
     });
 
@@ -291,18 +296,19 @@ export function BookingPageClient({
     };
   }, [selectedTurfId, activeDateIso, supabaseEnabled]);
 
-  const effectivePendingHours = selectedTurfId ? pendingHours : [];
-  const effectiveConfirmedHours = selectedTurfId ? confirmedHours : [];
+  const effectivePendingMinutes = selectedTurfId ? pendingMinutes : [];
+  const effectiveConfirmedMinutes = selectedTurfId ? confirmedMinutes : [];
 
   const quote = useMemo(() => {
-    if (!selectedTurfId || !activeDateIso || selectedStartHour === null) {
+    if (!selectedTurfId || !activeDateIso || selectedStartMinute === null) {
       return null;
     }
     const turfObj = mergedTurfs.find((t) => t.id === selectedTurfId);
     return calculateBookingQuote({
       turfId: selectedTurfId,
       dateIso: activeDateIso,
-      startHour24: selectedStartHour,
+      startHour24: Math.floor(selectedStartMinute / 60),
+      startMinute: selectedStartMinute,
       selectedDurationMinutes: durationMinutes,
       turfConfig: turfObj?.dbConfig,
       offers: liveOffers,
@@ -312,7 +318,7 @@ export function BookingPageClient({
   }, [
     selectedTurfId,
     activeDateIso,
-    selectedStartHour,
+    selectedStartMinute,
     durationMinutes,
     mergedTurfs,
     liveOffers,
@@ -321,7 +327,7 @@ export function BookingPageClient({
   ]);
 
   const getWindowConflict = (
-    startHr: number,
+    startMin: number,
     playingMinutes: number
   ): {
     overlapsConfirmed: boolean;
@@ -329,21 +335,21 @@ export function BookingPageClient({
     isStartConfirmed: boolean;
     isStartPending: boolean;
   } => {
-    const hoursNeeded = Math.max(1, Math.ceil(playingMinutes / 60));
+    const halfHoursNeeded = Math.max(1, Math.ceil(playingMinutes / 30));
     let overlapsConfirmed = false;
     let overlapsPending = false;
 
-    for (let offset = 0; offset < hoursNeeded; offset++) {
-      const hr = startHr + offset;
-      if (effectiveConfirmedHours.includes(hr)) overlapsConfirmed = true;
-      if (effectivePendingHours.includes(hr)) overlapsPending = true;
+    for (let offset = 0; offset < halfHoursNeeded; offset++) {
+      const slotMin = startMin + offset * 30;
+      if (effectiveConfirmedMinutes.includes(slotMin)) overlapsConfirmed = true;
+      if (effectivePendingMinutes.includes(slotMin)) overlapsPending = true;
     }
 
     return {
       overlapsConfirmed,
       overlapsPending,
-      isStartConfirmed: effectiveConfirmedHours.includes(startHr),
-      isStartPending: effectivePendingHours.includes(startHr),
+      isStartConfirmed: effectiveConfirmedMinutes.includes(startMin),
+      isStartPending: effectivePendingMinutes.includes(startMin),
     };
   };
 
@@ -351,16 +357,16 @@ export function BookingPageClient({
   const isNameValid = customerName.trim().length >= 2;
   const isPhoneValid = cleanedDigits.length >= 10 && cleanedDigits.length <= 15;
   const slotConflictForSelected =
-    quote && selectedStartHour !== null
-      ? getWindowConflict(selectedStartHour, quote.effectivePlayingMinutes)
+    quote && selectedStartMinute !== null
+      ? getWindowConflict(selectedStartMinute, quote.effectivePlayingMinutes)
       : null;
 
   const isSlotValid = Boolean(
     quote &&
-      selectedStartHour !== null &&
+      selectedStartMinute !== null &&
       quote.isValidSlotWindow &&
       !selectedTurf?.isMaintenanceMode &&
-      !(isTodaySelected && selectedStartHour < currentKolkataHour24) &&
+      !(isTodaySelected && selectedStartMinute < currentKolkataMinutes) &&
       !slotConflictForSelected?.overlapsConfirmed &&
       !slotConflictForSelected?.overlapsPending
   );
@@ -370,7 +376,7 @@ export function BookingPageClient({
       selectedTurf &&
       activeDateIso &&
       durationMinutes > 0 &&
-      selectedStartHour !== null &&
+      selectedStartMinute !== null &&
       isSlotValid &&
       isNameValid &&
       isPhoneValid
@@ -380,14 +386,14 @@ export function BookingPageClient({
     const items: string[] = [];
     if (isBookingSuspended) items.push("Online booking temporarily disabled");
     if (!selectedTurf) items.push("Choose Big Turf or Small Turf");
-    if (selectedStartHour === null) items.push("Pick an available slot");
+    if (selectedStartMinute === null) items.push("Pick an available slot");
     if (!isNameValid) items.push("Enter your name");
     if (!isPhoneValid) items.push("Enter valid 10-digit mobile");
     return items;
   }, [
     isBookingSuspended,
     selectedTurf,
-    selectedStartHour,
+    selectedStartMinute,
     isNameValid,
     isPhoneValid,
   ]);
@@ -396,13 +402,14 @@ export function BookingPageClient({
     setDurationMinutes(newDuration);
     setSubmitError(null);
     setDurationNotice(null);
-    if (selectedStartHour !== null) {
+    if (selectedStartMinute !== null) {
       const targetTurfId = selectedTurfId ?? "turf-1";
       const turfObj = mergedTurfs.find((t) => t.id === targetTurfId);
       const previewQuote = calculateBookingQuote({
         turfId: targetTurfId,
         dateIso: activeDateIso,
-        startHour24: selectedStartHour,
+        startHour24: Math.floor(selectedStartMinute / 60),
+        startMinute: selectedStartMinute,
         selectedDurationMinutes: newDuration,
         turfConfig: turfObj?.dbConfig,
         offers: liveOffers,
@@ -410,7 +417,7 @@ export function BookingPageClient({
         closingHour24: settings.closingHour24,
       });
       const conflict = getWindowConflict(
-        selectedStartHour,
+        selectedStartMinute,
         previewQuote.effectivePlayingMinutes
       );
       if (
@@ -418,10 +425,10 @@ export function BookingPageClient({
         conflict.overlapsConfirmed ||
         conflict.overlapsPending
       ) {
-        setSelectedStartHour(null);
+        setSelectedStartMinute(null);
         setDurationNotice(
           !previewQuote.isValidSlotWindow
-            ? "Your previous starting time was cleared because that duration extends past 12:00 AM."
+            ? "Your previous starting time was cleared because that duration extends past closing time."
             : "Your previous starting time was cleared because the new duration overlaps a pending or booked slot."
         );
       }
@@ -431,7 +438,7 @@ export function BookingPageClient({
   const handleTurfSelect = (turfId: TurfId) => {
     const nextTurf = mergedTurfs.find((t) => t.id === turfId);
     setSelectedTurfId(turfId);
-    setSelectedStartHour(null);
+    setSelectedStartMinute(null);
     setDurationNotice(null);
     setSubmitError(null);
     if (
@@ -444,7 +451,7 @@ export function BookingPageClient({
 
   const handleDateSelect = (dateIso: string) => {
     setSelectedDateIso(dateIso);
-    setSelectedStartHour(null);
+    setSelectedStartMinute(null);
     setDurationNotice(null);
     setSubmitError(null);
   };
@@ -463,7 +470,7 @@ export function BookingPageClient({
     if (
       !isFormComplete ||
       !selectedTurf ||
-      selectedStartHour === null ||
+      selectedStartMinute === null ||
       !quote
     ) {
       return;
@@ -481,7 +488,8 @@ export function BookingPageClient({
     const result = await submitBookingRequest({
       turfId: selectedTurf.id,
       bookingDate: activeDateIso,
-      startHour: selectedStartHour,
+      startHour: Math.floor(selectedStartMinute / 60),
+      startMinute: selectedStartMinute,
       durationMinutes,
       customerName: customerName.trim(),
       customerPhone: customerPhone.trim(),
@@ -502,9 +510,9 @@ export function BookingPageClient({
           selectedTurf.id,
           activeDateIso
         );
-        setPendingHours(refreshed.pendingHours);
-        setConfirmedHours(refreshed.confirmedHours);
-        setSelectedStartHour(null);
+        setPendingMinutes(refreshed.pendingMinutes);
+        setConfirmedMinutes(refreshed.confirmedMinutes);
+        setSelectedStartMinute(null);
       }
       return;
     }
@@ -514,9 +522,9 @@ export function BookingPageClient({
       selectedTurf.id,
       activeDateIso
     );
-    setPendingHours(refreshedAfterSave.pendingHours);
-    setConfirmedHours(refreshedAfterSave.confirmedHours);
-    setSelectedStartHour(null);
+    setPendingMinutes(refreshedAfterSave.pendingMinutes);
+    setConfirmedMinutes(refreshedAfterSave.confirmedMinutes);
+    setSelectedStartMinute(null);
 
     // DB save succeeded with PENDING status -> build WhatsApp link & open
     const whatsappUrl = buildWhatsAppBookingRequestUrl({
@@ -526,7 +534,7 @@ export function BookingPageClient({
       dateLabel: activeDateLabel,
       dayRateLabel: quote.dayRateLabel,
       timeBandLabel: quote.timeBandLabel,
-      startTime: formatHour12(selectedStartHour),
+      startTime: formatTime12FromMinutes(selectedStartMinute),
       endTime: quote.endTimeFormatted,
       playingDurationLabel: quote.effectivePlayingLabel,
       customerName: customerName.trim(),
@@ -828,36 +836,26 @@ export function BookingPageClient({
                       }`}
                     >
                       <div>
-                        <div className="relative aspect-[16/10] w-full overflow-hidden rounded-lg bg-[#0D0D0D]">
-                          <Image
-                            src={turf.image}
-                            alt={turf.imageAlt}
-                            fill
-                            sizes="(max-width: 768px) 100vw, 35vw"
-                            className="object-cover transition-transform duration-500 group-hover:scale-105"
-                          />
-                          <div className="absolute top-2.5 left-2.5 rounded bg-[#0D0D0D]/90 px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-[#D4FF3A] border border-[#D4FF3A]/35">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="rounded bg-[#0D0D0D] px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-[#D4FF3A] border border-[#D4FF3A]/35">
                             {turf.code}
-                          </div>
+                          </span>
                           {turf.isMaintenanceMode ? (
-                            <div className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold uppercase text-[#111111]">
+                            <span className="inline-flex items-center gap-1 rounded bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold uppercase text-[#111111]">
                               Maintenance
-                            </div>
+                            </span>
                           ) : isSelected ? (
-                            <div className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded bg-[#D4FF3A] px-2.5 py-1 text-[11px] font-extrabold uppercase text-[#111111]">
+                            <span className="inline-flex items-center gap-1 rounded bg-[#D4FF3A] px-2.5 py-1 text-[11px] font-extrabold uppercase text-[#111111]">
                               <Check className="h-3.5 w-3.5 stroke-[3]" />
                               Selected
-                            </div>
+                            </span>
                           ) : null}
                         </div>
 
                         <div className="mt-4">
-                          <h3 className="font-display text-2xl font-extrabold uppercase text-[#F5F5F5]">
+                          <h3 className="font-display text-2xl sm:text-3xl font-extrabold uppercase text-[#F5F5F5]">
                             {turf.name.toUpperCase()} — {turf.code}
                           </h3>
-                          <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
-                            {turf.description}
-                          </p>
                           {turf.isMaintenanceMode && (
                             <p className="mt-2 rounded bg-amber-400/15 border border-amber-400/40 px-2.5 py-1.5 text-xs font-semibold text-amber-200">
                               {turf.maintenanceNote ||
@@ -866,37 +864,7 @@ export function BookingPageClient({
                           )}
                         </div>
 
-                        <div className="mt-4 grid grid-cols-2 gap-2 text-xs rounded-lg bg-[#0D0D0D] p-3 border border-white/10">
-                          <div>
-                            <span className="text-[#A3A3A3] block text-[11px]">
-                              Format
-                            </span>
-                            <span className="font-semibold text-[#F5F5F5]">
-                              {turf.capacityLabel}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-[#A3A3A3] block text-[11px]">
-                              Surface
-                            </span>
-                            <span className="font-semibold text-[#F5F5F5]">
-                              {turf.surfaceType}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="mt-3.5 flex flex-wrap gap-1.5">
-                          {turf.facilities.map((fac) => (
-                            <span
-                              key={fac}
-                              className="rounded bg-[#0D0D0D] px-2 py-0.5 text-[11px] text-[#A3A3A3] border border-white/10"
-                            >
-                              {fac}
-                            </span>
-                          ))}
-                        </div>
-
-                        <div className="mt-4 grid grid-cols-2 gap-2 rounded-lg border border-white/12 bg-[#0D0D0D] p-3">
+                        <div className="mt-5 grid grid-cols-2 gap-2 rounded-lg border border-white/12 bg-[#0D0D0D] p-3">
                           <div
                             className={`rounded p-2 transition-colors ${
                               !isWeekendSelected
@@ -1195,11 +1163,11 @@ export function BookingPageClient({
                         </strong>{" "}
                         on {activeDateLabel} •{" "}
                         <strong className="text-amber-300">
-                          {effectivePendingHours.length} pending
+                          {effectivePendingMinutes.length} pending 30-min slot(s)
                         </strong>{" "}
                         •{" "}
                         <strong className="text-[#F5F5F5]">
-                          {effectiveConfirmedHours.length} booked
+                          {effectiveConfirmedMinutes.length} booked 30-min slot(s)
                         </strong>
                       </span>
                     )}
@@ -1207,8 +1175,9 @@ export function BookingPageClient({
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
-                  {slotStartHours.map((hr) => {
-                    const isSelected = selectedStartHour === hr;
+                  {slotStartMinutes.map((slotMin) => {
+                    const isSelected = selectedStartMinute === slotMin;
+                    const slotHourFloor = Math.floor(slotMin / 60);
                     const targetTurfId = selectedTurfId ?? "turf-1";
                     const matchedBonusOffer = validActiveOffers.find(
                       (o) =>
@@ -1217,7 +1186,8 @@ export function BookingPageClient({
                           turfId: targetTurfId,
                           dateIso: activeDateIso,
                           dayRateType: activeDayRateType,
-                          startHour24: hr,
+                          startHour24: slotHourFloor,
+                          startMinute: slotMin,
                           selectedDurationMinutes: durationMinutes,
                           closingHour24: settings.closingHour24,
                         })
@@ -1227,7 +1197,8 @@ export function BookingPageClient({
                         turfId: targetTurfId,
                         dateIso: activeDateIso,
                         dayRateType: activeDayRateType,
-                        startHour24: hr,
+                        startHour24: slotHourFloor,
+                        startMinute: slotMin,
                         selectedDurationMinutes: durationMinutes,
                         closingHour24: settings.closingHour24,
                       })
@@ -1240,18 +1211,18 @@ export function BookingPageClient({
                         )
                       : durationMinutes;
 
-                    const isPastHourToday =
-                      isTodaySelected && hr < currentKolkataHour24;
+                    const isPastSlotToday =
+                      isTodaySelected && slotMin < currentKolkataMinutes;
                     const isMaintenance = Boolean(
                       selectedTurf?.isMaintenanceMode
                     );
                     const exceedsClosing =
-                      hr * 60 + effectiveMinsIfChosen >
+                      slotMin + effectiveMinsIfChosen >
                       settings.closingHour24 * 60;
 
                     const conflict =
                       selectedTurf !== null
-                        ? getWindowConflict(hr, effectiveMinsIfChosen)
+                        ? getWindowConflict(slotMin, effectiveMinsIfChosen)
                         : {
                             overlapsConfirmed: false,
                             overlapsPending: false,
@@ -1260,7 +1231,7 @@ export function BookingPageClient({
                           };
 
                     const isClosedOrUnavailable =
-                      isMaintenance || isPastHourToday || exceedsClosing;
+                      isMaintenance || isPastSlotToday || exceedsClosing;
                     const disabled =
                       isBookingSuspended ||
                       !selectedTurf ||
@@ -1288,7 +1259,7 @@ export function BookingPageClient({
                       buttonStyle =
                         "bg-amber-400/10 text-amber-200/70 border border-amber-400/30 cursor-not-allowed";
                       subStyle = "text-amber-300/80";
-                    } else if (isPastHourToday || exceedsClosing) {
+                    } else if (isPastSlotToday || exceedsClosing) {
                       badge = "Closed";
                       buttonStyle =
                         "bg-white/5 text-white/25 border border-white/5 cursor-not-allowed";
@@ -1324,18 +1295,18 @@ export function BookingPageClient({
 
                     return (
                       <button
-                        key={hr}
+                        key={slotMin}
                         type="button"
                         disabled={disabled}
                         onClick={() => {
-                          setSelectedStartHour(hr);
+                          setSelectedStartMinute(slotMin);
                           setDurationNotice(null);
                           setSubmitError(null);
                         }}
                         className={`min-h-[68px] rounded-lg py-3 px-2.5 text-left transition-colors ${buttonStyle}`}
                       >
                         <span className="block text-xs font-semibold tabular-nums">
-                          {formatHour12(hr)}
+                          {formatTime12FromMinutes(slotMin)}
                         </span>
                         <span
                           className={`mt-1 block text-[10px] font-medium uppercase tracking-wider ${subStyle}`}
@@ -1349,14 +1320,14 @@ export function BookingPageClient({
 
                 {/* Clear Start -> End Time Range Display */}
                 <div className="mt-5 rounded-xl border border-[#D4FF3A]/35 bg-[#0D0D0D] p-4 sm:p-5">
-                  {selectedStartHour !== null && quote ? (
+                  {selectedStartMinute !== null && quote ? (
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                       <div>
                         <span className="text-[10px] font-bold uppercase tracking-widest text-[#D4FF3A]">
                           SELECTED TIME RANGE
                         </span>
                         <p className="mt-1 font-display text-2xl sm:text-3xl font-extrabold text-[#F5F5F5] tabular-nums">
-                          {formatHour12(selectedStartHour)} —{" "}
+                          {formatTime12FromMinutes(selectedStartMinute)} —{" "}
                           {quote.endTimeFormatted}
                         </p>
                         <p className="mt-0.5 text-xs text-[#A3A3A3]">
@@ -1654,30 +1625,20 @@ export function BookingPageClient({
 
               <div className="mt-5 rounded-lg bg-[#0D0D0D] p-3.5 border border-white/10">
                 {selectedTurf ? (
-                  <div className="flex items-center gap-3">
-                    <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded bg-[#262626]">
-                      <Image
-                        src={selectedTurf.image}
-                        alt={selectedTurf.name}
-                        fill
-                        className="object-cover"
-                      />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-display text-lg font-bold text-[#F5F5F5] truncate">
-                          {selectedTurf.name}
-                        </span>
-                        <span className="rounded bg-[#D4FF3A] px-2 py-0.5 text-[10px] font-extrabold text-[#111111]">
-                          {selectedTurf.code}
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-[#A3A3A3] block mt-0.5">
-                        {isWeekendSelected
-                          ? `Weekend Rate: ₹${selectedTurf.weekendRate}/hr`
-                          : `Weekday Rate: ₹${selectedTurf.weekdayRate}/hr`}
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-lg font-bold text-[#F5F5F5] truncate">
+                        {selectedTurf.name}
+                      </span>
+                      <span className="rounded bg-[#D4FF3A] px-2 py-0.5 text-[10px] font-extrabold text-[#111111]">
+                        {selectedTurf.code}
                       </span>
                     </div>
+                    <span className="text-[11px] text-[#A3A3A3] block mt-0.5">
+                      {isWeekendSelected
+                        ? `Weekend Rate: ₹${selectedTurf.weekendRate}/hr`
+                        : `Weekday Rate: ₹${selectedTurf.weekdayRate}/hr`}
+                    </span>
                   </div>
                 ) : (
                   <div className="text-center py-2">
@@ -1711,8 +1672,8 @@ export function BookingPageClient({
                 <div className="flex justify-between gap-4 text-[#A3A3A3]">
                   <dt>Selected Time Range</dt>
                   <dd className="font-semibold text-[#F5F5F5] tabular-nums text-right">
-                    {selectedStartHour !== null && quote
-                      ? `${formatHour12(selectedStartHour)} — ${quote.endTimeFormatted}`
+                    {selectedStartMinute !== null && quote
+                      ? `${formatTime12FromMinutes(selectedStartMinute)} — ${quote.endTimeFormatted}`
                       : "Select slot"}
                   </dd>
                 </div>
@@ -2042,10 +2003,10 @@ export function BookingPageClient({
               <span className="font-display text-2xl font-extrabold text-[#D4FF3A] tabular-nums">
                 {quote ? `₹${quote.estimatedTotal}` : "₹0"}
               </span>
-              {quote && selectedStartHour !== null && (
+              {quote && selectedStartMinute !== null && (
                 <span className="text-[10px] text-[#A3A3A3] truncate tabular-nums">
-                  {formatHour12(selectedStartHour)} — {quote.endTimeFormatted} (
-                  {quote.effectivePlayingLabel})
+                  {formatTime12FromMinutes(selectedStartMinute)} —{" "}
+                  {quote.endTimeFormatted} ({quote.effectivePlayingLabel})
                 </span>
               )}
             </div>
