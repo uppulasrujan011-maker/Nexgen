@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
@@ -313,6 +314,11 @@ export async function POST(request: Request) {
     const referenceId = generateBookingReference();
     const startTimeFormatted = formatTime12FromMinutes(startMinute);
     const turfDisplayName = `${quote.turfName} (${quote.turfCode})`;
+    const managementToken = crypto.randomBytes(32).toString("hex");
+    const managementTokenHash = crypto
+      .createHash("sha256")
+      .update(managementToken)
+      .digest("hex");
 
     const { error: insertError } = await supabase.rpc("create_booking_request", {
       p_reference_id: referenceId,
@@ -334,6 +340,7 @@ export async function POST(request: Request) {
       p_hourly_rate: quote.hourlyRate,
       p_applied_offer: quote.appliedOfferTitle,
       p_estimated_total: quote.estimatedTotal,
+      p_token_hash: managementTokenHash,
     });
 
     if (insertError) {
@@ -370,6 +377,18 @@ export async function POST(request: Request) {
       {
         ok: true,
         referenceId,
+        managementToken,
+        managementUrl: `/booking/manage/${managementToken}`,
+        booking: {
+          referenceId,
+          turfName: turfDisplayName,
+          bookingDate,
+          startTime: startTimeFormatted,
+          endTime: quote.endTimeFormatted,
+          playingDurationLabel: quote.effectivePlayingLabel,
+          estimatedTotal: quote.estimatedTotal,
+          status: "pending",
+        },
         status: "pending",
       },
       { status: 201 }

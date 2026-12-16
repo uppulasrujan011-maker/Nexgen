@@ -308,3 +308,65 @@ export interface SiteContentConfig {
     imageAlt: string;
   };
 }
+
+export type BookingWorkflowStatus =
+  | "pending"
+  | "confirmed"
+  | "cancellation_requested"
+  | "rejected"
+  | "cancelled";
+
+export type ExtensionRequestStatus =
+  | "none"
+  | "pending"
+  | "approved"
+  | "rejected";
+
+export interface BookingAuditLogRecord {
+  id: number;
+  booking_id: number;
+  action: string;
+  actor_type: "customer" | "admin" | "system";
+  actor_label: string;
+  summary: string;
+  previous_values: Record<string, unknown> | null;
+  new_values: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface CustomerManagedBooking {
+  id: number;
+  reference_id: string;
+  turf_id: TurfId;
+  turf_name: string;
+  booking_date: string;
+  start_hour: number;
+  start_minute: number | null;
+  start_time: string;
+  end_time: string;
+  selected_duration_minutes: number;
+  effective_playing_minutes: number;
+  playing_duration_label: string;
+  customer_name: string;
+  customer_phone: string;
+  player_count: string | null;
+  special_requests: string | null;
+  pricing_tier: DayRateType;
+  hourly_rate: number | null;
+  applied_offer: string | null;
+  estimated_total: number | null;
+  status: BookingWorkflowStatus;
+  cancellation_reason: string | null;
+  cancellation_requested_at: string | null;
+  extension_status: ExtensionRequestStatus;
+  extension_minutes: number | null;
+  extension_start_minute: number | null;
+  extension_end_time: string | null;
+  extension_charge: number | null;
+  extension_requested_at: string | null;
+  extension_resolved_at: string | null;
+  admin_notes: string | null;
+  created_at: string;
+  updated_at: string;
+  confirmed_at: string | null;
+}

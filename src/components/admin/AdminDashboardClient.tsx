@@ -36,11 +36,16 @@ import {
   AdminWebsiteSettingsSection,
 } from "@/components/admin/AdminControlPanelSections";
 import {
+  adminApproveCancellationAction,
+  adminApproveExtensionAction,
   adminCancelBookingAction,
   adminConfirmBookingAction,
+  adminGetBookingAuditLogsAction,
   adminGetControlPanelConfigAction,
   adminListBookingsAction,
   adminRejectBookingAction,
+  adminRejectCancellationAction,
+  adminRejectExtensionAction,
   adminRescheduleBookingAction,
   adminSignOutAction,
 } from "@/app/admin/actions";
@@ -53,7 +58,11 @@ import {
   buildAdminStatusWhatsAppUrl,
   normalizeWhatsAppDigits,
 } from "@/lib/whatsapp/links";
-import type { PublicWebsiteConfig, TurfId } from "@/types/domain";
+import type { BookingAuditLogRecord, PublicWebsiteConfig, TurfId } from "@/types/domain";
+import {
+  buildAdminCancellationDecisionWhatsAppUrl,
+  buildAdminExtensionDecisionWhatsAppUrl,
+} from "@/lib/whatsapp/managementLinks";
 
 interface AdminDashboardClientProps {
   initialBookings: BookingRecord[];
@@ -69,7 +78,10 @@ type AdminTab =
   | "content"
   | "gallery"
   | "settings";
-type StatusFilter = "all" | BookingStatus;
+type StatusFilter =
+  | "all"
+  | BookingStatus
+  | "extension_requested";
 
 const MINUTE_SLOTS = Array.from({ length: 36 }, (_, i) => 360 + i * 30); // fallback 6:00 AM - 11:30 PM
 const DURATION_OPTIONS = [
@@ -126,6 +138,14 @@ function StatusBadge({ status }: { status: BookingStatus }) {
       </span>
     );
   }
+  if (status === "cancellation_requested") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-sm bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-200 ring-1 ring-amber-400/50">
+        <AlertTriangle className="h-3.5 w-3.5" />
+        Cancel Req
+      </span>
+    );
+  }
   if (status === "pending") {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-sm bg-amber-400/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-400/40">
@@ -171,6 +191,10 @@ export function AdminDashboardClient({
   });
 
   const [selectedBookingId, setSelectedBookingId] = useState<number | null>(null);
+  const [selectedAuditLogs, setSelectedAuditLogs] = useState<
+    BookingAuditLogRecord[]
+  >([]);
+  const [auditLogsLoading, setAuditLogsLoading] = useState(false);
   const [actionReason, setActionReason] = useState("");
   const [isRescheduleOpen, setIsRescheduleOpen] = useState(false);
   const [rescheduleTurfId, setRescheduleTurfId] = useState<TurfId>("turf-1");
@@ -199,13 +223,25 @@ export function AdminDashboardClient({
       all: bookings.length,
       pending: 0,
       confirmed: 0,
+      cancellation_requested: 0,
+      cancellationRequested: 0,
+      extensionRequested: 0,
       rejected: 0,
       cancelled: 0,
       confirmedRevenue: 0,
     };
     for (const b of bookings) {
       counts[b.status] += 1;
-      if (b.status === "confirmed" && typeof b.estimated_total === "number") {
+      if (b.status === "cancellation_requested") {
+        counts.cancellationRequested += 1;
+      }
+      if (b.extension_status === "pending") {
+        counts.extensionRequested += 1;
+      }
+      if (
+        (b.status === "confirmed" || b.status === "cancellation_requested") &&
+        typeof b.estimated_total === "number"
+      ) {
         counts.confirmedRevenue += b.estimated_total;
       }
     }
@@ -221,9 +257,25 @@ export function AdminDashboardClient({
       const slotMins = getOccupiedMinuteIndices(b);
       for (const m of slotMins) {
         const key = `${b.turf_id}::${b.booking_date}::${m}`;
-        if (b.status === "confirmed") {
+        if (b.status === "confirmed" || b.status === "cancellation_requested") {
           confirmedMap.set(key, b);
         } else if (b.status === "pending") {
+          const existing = pendingMap.get(key) ?? [];
+          existing.push(b);
+          pendingMap.set(key, existing);
+        }
+      }
+
+      if (
+        b.status === "confirmed" &&
+        b.extension_status === "pending" &&
+        b.extension_minutes &&
+        typeof b.extension_start_minute === "number"
+      ) {
+        const extBlocks = Math.max(1, Math.ceil(b.extension_minutes / 30));
+        for (let i = 0; i < extBlocks; i++) {
+          const extMin = b.extension_start_minute + i * 30;
+          const key = `${b.turf_id}::${b.booking_date}::${extMin}`;
           const existing = pendingMap.get(key) ?? [];
           existing.push(b);
           pendingMap.set(key, existing);
@@ -263,7 +315,11 @@ export function AdminDashboardClient({
   const filteredBookings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return bookings.filter((b) => {
-      if (statusFilter !== "all" && b.status !== statusFilter) return false;
+      if (statusFilter === "extension_requested") {
+        if (b.extension_status !== "pending") return false;
+      } else if (statusFilter !== "all" && b.status !== statusFilter) {
+        return false;
+      }
       if (turfFilter !== "all" && b.turf_id !== turfFilter) return false;
       if (q) {
         const hay = [
@@ -324,8 +380,20 @@ export function AdminDashboardClient({
     siteConfig,
   ]);
 
+  function refreshAuditLogs(bookingId: number) {
+    setAuditLogsLoading(true);
+    adminGetBookingAuditLogsAction(bookingId).then((res) => {
+      setAuditLogsLoading(false);
+      if (res.ok && res.logs) {
+        setSelectedAuditLogs(res.logs);
+      }
+    });
+  }
+
   function openDetailModal(booking: BookingRecord) {
     setSelectedBookingId(booking.id);
+    setSelectedAuditLogs([]);
+    refreshAuditLogs(booking.id);
     setActionReason(booking.admin_notes ?? "");
     setIsRescheduleOpen(false);
     setRescheduleTurfId(booking.turf_id);
@@ -341,8 +409,152 @@ export function AdminDashboardClient({
 
   function closeDetailModal() {
     setSelectedBookingId(null);
+    setSelectedAuditLogs([]);
     setIsRescheduleOpen(false);
     setActionReason("");
+  }
+
+  function handleApproveCancellation(booking: BookingRecord) {
+    setFeedbackBanner(null);
+    startMutationTransition(async () => {
+      const res = await adminApproveCancellationAction(
+        booking.id,
+        actionReason
+      );
+      if (!res.ok || !res.booking) {
+        setFeedbackBanner({
+          type: "error",
+          text: res.error || "Unable to approve cancellation request.",
+        });
+        return;
+      }
+      mergeUpdatedBooking(res.booking);
+      if (selectedBookingId === booking.id) refreshAuditLogs(booking.id);
+      setFeedbackBanner({
+        type: "success",
+        text: `Cancellation approved for #${res.booking.reference_id}. Reserved slots are now open for customers.`,
+        whatsappUrl: buildAdminCancellationDecisionWhatsAppUrl({
+          decision: "approved",
+          referenceId: res.booking.reference_id,
+          customerName: res.booking.customer_name,
+          customerPhone: res.booking.customer_phone,
+          turfName: res.booking.turf_name,
+          bookingDate: res.booking.booking_date,
+          startTime: res.booking.start_time,
+          endTime: res.booking.end_time,
+          adminNote: res.booking.admin_notes,
+        }),
+        whatsappLabel: "Notify Customer (Cancelled)",
+      });
+    });
+  }
+
+  function handleRejectCancellation(booking: BookingRecord) {
+    setFeedbackBanner(null);
+    startMutationTransition(async () => {
+      const res = await adminRejectCancellationAction(
+        booking.id,
+        actionReason
+      );
+      if (!res.ok || !res.booking) {
+        setFeedbackBanner({
+          type: "error",
+          text: res.error || "Unable to decline cancellation request.",
+        });
+        return;
+      }
+      mergeUpdatedBooking(res.booking);
+      if (selectedBookingId === booking.id) refreshAuditLogs(booking.id);
+      setFeedbackBanner({
+        type: "success",
+        text: `Cancellation request declined for #${res.booking.reference_id}. Booking restored to CONFIRMED with original slots locked.`,
+        whatsappUrl: buildAdminCancellationDecisionWhatsAppUrl({
+          decision: "rejected",
+          referenceId: res.booking.reference_id,
+          customerName: res.booking.customer_name,
+          customerPhone: res.booking.customer_phone,
+          turfName: res.booking.turf_name,
+          bookingDate: res.booking.booking_date,
+          startTime: res.booking.start_time,
+          endTime: res.booking.end_time,
+          adminNote: res.booking.admin_notes,
+        }),
+        whatsappLabel: "Notify Customer (Still Confirmed)",
+      });
+    });
+  }
+
+  function handleApproveExtension(booking: BookingRecord) {
+    setFeedbackBanner(null);
+    startMutationTransition(async () => {
+      const res = await adminApproveExtensionAction(booking.id);
+      if (!res.ok || !res.booking) {
+        setFeedbackBanner({
+          type: "error",
+          text: res.error || "Unable to approve extension request.",
+        });
+        return;
+      }
+      mergeUpdatedBooking(res.booking);
+      if (selectedBookingId === booking.id) refreshAuditLogs(booking.id);
+      setFeedbackBanner({
+        type: "success",
+        text: `Extension approved for #${res.booking.reference_id}. Updated time: ${res.booking.start_time} – ${res.booking.end_time} (₹${res.booking.estimated_total ?? 0}).`,
+        whatsappUrl: buildAdminExtensionDecisionWhatsAppUrl({
+          decision: "approved",
+          referenceId: res.booking.reference_id,
+          customerName: res.booking.customer_name,
+          customerPhone: res.booking.customer_phone,
+          turfName: res.booking.turf_name,
+          bookingDate: res.booking.booking_date,
+          startTime: res.booking.start_time,
+          endTime: res.booking.end_time,
+          extensionDurationLabel: booking.extension_minutes
+            ? `${booking.extension_minutes / 60} Hour${booking.extension_minutes > 60 ? "s" : ""}`
+            : null,
+          proposedEndTime: res.booking.end_time,
+          additionalCharge: booking.extension_charge ?? null,
+          totalAmount: res.booking.estimated_total ?? null,
+          adminNote: res.booking.admin_notes,
+        }),
+        whatsappLabel: "Notify Customer (Extension Approved)",
+      });
+    });
+  }
+
+  function handleRejectExtension(booking: BookingRecord) {
+    setFeedbackBanner(null);
+    startMutationTransition(async () => {
+      const res = await adminRejectExtensionAction(booking.id, actionReason);
+      if (!res.ok || !res.booking) {
+        setFeedbackBanner({
+          type: "error",
+          text: res.error || "Unable to reject extension request.",
+        });
+        return;
+      }
+      mergeUpdatedBooking(res.booking);
+      if (selectedBookingId === booking.id) refreshAuditLogs(booking.id);
+      setFeedbackBanner({
+        type: "success",
+        text: `Extension request rejected for #${res.booking.reference_id}. Temporary extension slots released; original booking kept unchanged.`,
+        whatsappUrl: buildAdminExtensionDecisionWhatsAppUrl({
+          decision: "rejected",
+          referenceId: res.booking.reference_id,
+          customerName: res.booking.customer_name,
+          customerPhone: res.booking.customer_phone,
+          turfName: res.booking.turf_name,
+          bookingDate: res.booking.booking_date,
+          startTime: res.booking.start_time,
+          endTime: res.booking.end_time,
+          extensionDurationLabel: booking.extension_minutes
+            ? `${booking.extension_minutes / 60} Hour${booking.extension_minutes > 60 ? "s" : ""}`
+            : null,
+          adminNote: res.booking.admin_notes,
+        }),
+        whatsappLabel: "Notify Customer (Extension Declined)",
+      });
+    });
   }
 
   function mergeUpdatedBooking(updated: BookingRecord) {
@@ -779,14 +991,17 @@ export function AdminDashboardClient({
         <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <div className="rounded-sm border border-white/10 bg-[#262626] p-4">
             <div className="flex items-center justify-between text-xs uppercase tracking-wider text-[#A7B1BC]">
-              <span>Pending Review</span>
+              <span>Pending / Action Req</span>
               <Clock className="h-4 w-4 text-amber-300" />
             </div>
             <p className="mt-2 font-display text-3xl font-extrabold text-amber-300">
-              {statusCounts.pending}
+              {statusCounts.pending +
+                statusCounts.cancellationRequested +
+                statusCounts.extensionRequested}
             </p>
             <p className="mt-1 text-xs text-[#A7B1BC]">
-              Holds slot until approved/rejected (no auto-expiry)
+              {statusCounts.pending} new • {statusCounts.cancellationRequested}{" "}
+              cancel • {statusCounts.extensionRequested} ext
             </p>
           </div>
 
@@ -843,6 +1058,14 @@ export function AdminDashboardClient({
                     {
                       id: "confirmed",
                       label: `Confirmed (${statusCounts.confirmed})`,
+                    },
+                    {
+                      id: "cancellation_requested",
+                      label: `Cancellation Req (${statusCounts.cancellationRequested})`,
+                    },
+                    {
+                      id: "extension_requested",
+                      label: `Extension Req (${statusCounts.extensionRequested})`,
                     },
                     {
                       id: "rejected",
@@ -941,7 +1164,8 @@ export function AdminDashboardClient({
                             playingDuration: booking.playing_duration_label,
                             estimatedTotal: booking.estimated_total,
                             action:
-                              booking.status === "pending"
+                              booking.status === "pending" ||
+                              booking.status === "cancellation_requested"
                                 ? "contact"
                                 : booking.status,
                             note: booking.admin_notes,
@@ -956,8 +1180,13 @@ export function AdminDashboardClient({
                                 <div className="font-mono text-xs font-bold text-[#F5F5F5]">
                                   #{booking.reference_id}
                                 </div>
-                                <div className="mt-1.5">
+                                <div className="mt-1.5 flex flex-wrap gap-1">
                                   <StatusBadge status={booking.status} />
+                                  {booking.extension_status === "pending" && (
+                                    <span className="inline-flex items-center rounded-sm bg-sky-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-300 ring-1 ring-sky-400/40">
+                                      Ext Req
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="mt-1.5 text-[11px] text-[#A7B1BC]">
                                   {formatTimestamp(booking.created_at)}
@@ -994,6 +1223,14 @@ export function AdminDashboardClient({
                                   {booking.start_time} – {booking.end_time} (
                                   {booking.playing_duration_label})
                                 </div>
+                                {booking.extension_status === "pending" &&
+                                  booking.extension_minutes && (
+                                    <div className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-sky-400/15 px-2 py-0.5 text-[11px] font-bold text-sky-300 ring-1 ring-sky-400/35">
+                                      Ext: +{booking.extension_minutes / 60}h →{" "}
+                                      {booking.extension_end_time} (+₹
+                                      {booking.extension_charge ?? 0})
+                                    </div>
+                                  )}
                               </td>
 
                               <td className="px-4 py-3.5 align-top">
@@ -1035,16 +1272,21 @@ export function AdminDashboardClient({
                                         : "requests"}
                                     </div>
                                   )}
-                                {booking.special_requests && (
-                                  <p className="line-clamp-2 max-w-xs text-[#A7B1BC]">
-                                    &ldquo;{booking.special_requests}&rdquo;
-                                  </p>
-                                )}
-                                {booking.admin_notes && (
-                                  <p className="mt-1 line-clamp-2 max-w-xs text-xs text-amber-200/90">
-                                    Admin: {booking.admin_notes}
-                                  </p>
-                                )}
+                                  {booking.special_requests && (
+                                    <p className="line-clamp-2 max-w-xs text-[#A7B1BC]">
+                                      &ldquo;{booking.special_requests}&rdquo;
+                                    </p>
+                                  )}
+                                  {booking.cancellation_reason && (
+                                    <p className="mt-1 line-clamp-2 max-w-xs text-xs text-amber-300">
+                                      Cancel Reason: {booking.cancellation_reason}
+                                    </p>
+                                  )}
+                                  {booking.admin_notes && (
+                                    <p className="mt-1 line-clamp-2 max-w-xs text-xs text-amber-200/90">
+                                      Admin: {booking.admin_notes}
+                                    </p>
+                                  )}
                               </td>
 
                               <td className="px-4 py-3.5 align-top text-right">
@@ -1060,6 +1302,32 @@ export function AdminDashboardClient({
                                     >
                                       <CheckCircle2 className="h-3.5 w-3.5" />
                                       Confirm
+                                    </button>
+                                  )}
+
+                                  {booking.status === "cancellation_requested" && (
+                                    <button
+                                      type="button"
+                                      disabled={isMutating}
+                                      onClick={() =>
+                                        handleApproveCancellation(booking)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-sm bg-amber-400 px-2.5 py-1.5 text-xs font-bold uppercase tracking-wider text-[#111111] transition hover:brightness-95 disabled:opacity-40"
+                                    >
+                                      Approve Cancel
+                                    </button>
+                                  )}
+
+                                  {booking.extension_status === "pending" && (
+                                    <button
+                                      type="button"
+                                      disabled={isMutating}
+                                      onClick={() =>
+                                        handleApproveExtension(booking)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-sm bg-sky-400 px-2.5 py-1.5 text-xs font-bold uppercase tracking-wider text-[#111111] transition hover:brightness-95 disabled:opacity-40"
+                                    >
+                                      Approve Ext
                                     </button>
                                   )}
 
@@ -1113,7 +1381,14 @@ export function AdminDashboardClient({
                               {booking.customer_phone}
                             </p>
                           </div>
-                          <StatusBadge status={booking.status} />
+                          <div className="flex flex-col items-end gap-1">
+                            <StatusBadge status={booking.status} />
+                            {booking.extension_status === "pending" && (
+                              <span className="inline-flex items-center rounded-sm bg-sky-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-300 ring-1 ring-sky-400/40">
+                                Ext Req
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         <div className="grid grid-cols-2 gap-2 rounded-sm bg-[#0D0D0D] p-3 text-xs">
@@ -1659,6 +1934,153 @@ export function AdminDashboardClient({
               </div>
             )}
 
+            {selectedBooking.status === "cancellation_requested" && (
+              <div className="mb-5 rounded-sm border border-amber-400/40 bg-amber-400/10 p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold uppercase tracking-wider text-amber-300">
+                    Cancellation Request Awaiting Decision
+                  </span>
+                  {selectedBooking.cancellation_requested_at && (
+                    <span className="text-[11px] text-amber-200/80">
+                      Requested: {formatTimestamp(selectedBooking.cancellation_requested_at)}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-[#F5F5F5]">
+                  Slots remain locked until you approve cancellation. Approving
+                  releases all reserved slots immediately; rejecting restores
+                  Confirmed status.
+                </p>
+                {selectedBooking.cancellation_reason && (
+                  <p className="mt-1.5 text-amber-200">
+                    Customer Reason: &ldquo;{selectedBooking.cancellation_reason}&rdquo;
+                  </p>
+                )}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={isMutating}
+                    onClick={() => handleApproveCancellation(selectedBooking)}
+                    className="rounded-sm bg-amber-400 px-3.5 py-2 text-xs font-extrabold uppercase tracking-wider text-[#111111] hover:brightness-95 disabled:opacity-40"
+                  >
+                    Approve Cancellation &amp; Release Slots
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isMutating}
+                    onClick={() => handleRejectCancellation(selectedBooking)}
+                    className="rounded-sm border border-white/20 bg-[#262626] px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-[#F5F5F5] hover:border-[#D4FF3A] disabled:opacity-40"
+                  >
+                    Reject Cancellation (Keep Confirmed)
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {selectedBooking.extension_status === "pending" &&
+              selectedBooking.extension_minutes && (
+                <div className="mb-5 rounded-sm border border-sky-400/40 bg-sky-500/10 p-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold uppercase tracking-wider text-sky-300">
+                      Extension Request Awaiting Decision
+                    </span>
+                    {selectedBooking.extension_requested_at && (
+                      <span className="text-[11px] text-sky-200/80">
+                        Requested: {formatTimestamp(selectedBooking.extension_requested_at)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-sm bg-[#0D0D0D] p-3 border border-white/10">
+                    <div>
+                      <span className="text-[10px] uppercase text-[#A7B1BC] block">
+                        Original Booking
+                      </span>
+                      <span className="font-semibold text-[#F5F5F5]">
+                        {selectedBooking.start_time} – {selectedBooking.end_time} (
+                        {selectedBooking.playing_duration_label})
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-[#A7B1BC] block">
+                        Requested Extension
+                      </span>
+                      <span className="font-bold text-sky-300">
+                        +{selectedBooking.extension_minutes / 60} Hr(s) → Ends{" "}
+                        {selectedBooking.extension_end_time}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-[#A7B1BC] block">
+                        Additional / Updated Total
+                      </span>
+                      <span className="font-bold text-[#D4FF3A]">
+                        +₹{selectedBooking.extension_charge ?? 0} → ₹
+                        {Number(selectedBooking.estimated_total ?? 0) +
+                          Number(selectedBooking.extension_charge ?? 0)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isMutating}
+                      onClick={() => handleApproveExtension(selectedBooking)}
+                      className="rounded-sm bg-[#D4FF3A] px-3.5 py-2 text-xs font-extrabold uppercase tracking-wider text-[#111111] hover:brightness-95 disabled:opacity-40"
+                    >
+                      Approve Extension
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isMutating}
+                      onClick={() => handleRejectExtension(selectedBooking)}
+                      className="rounded-sm border border-rose-500/40 bg-rose-500/15 px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-rose-200 hover:bg-rose-500/25 disabled:opacity-40"
+                    >
+                      Reject Extension
+                    </button>
+                  </div>
+                </div>
+              )}
+
+            {/* Audit History */}
+            <div className="mb-5 rounded-sm border border-white/10 bg-[#0D0D0D] p-3.5">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#A7B1BC]">
+                  Audit History
+                </span>
+                {auditLogsLoading && (
+                  <span className="text-[11px] text-[#D4FF3A]">
+                    Loading...
+                  </span>
+                )}
+              </div>
+              {selectedAuditLogs.length === 0 ? (
+                <p className="text-xs text-[#A7B1BC]">
+                  {auditLogsLoading
+                    ? "Fetching change log..."
+                    : "No audit records loaded for this booking."}
+                </p>
+              ) : (
+                <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                  {selectedAuditLogs.map((log) => (
+                    <div
+                      key={log.id}
+                      className="rounded-sm border border-white/10 bg-[#141414] px-2.5 py-1.5 text-[11px] flex items-start justify-between gap-2"
+                    >
+                      <div>
+                        <span className="font-bold uppercase text-[#D4FF3A] mr-1.5">
+                          [{log.actor_type}]
+                        </span>
+                        <span className="text-[#F5F5F5]">{log.summary}</span>
+                      </div>
+                      <span className="text-[10px] text-[#A7B1BC] shrink-0">
+                        {formatTimestamp(log.created_at)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Action Buttons Row */}
             <div className="flex flex-wrap items-center gap-2.5 border-t border-white/10 pt-4">
               {selectedBooking.status === "pending" && (
@@ -1722,7 +2144,8 @@ export function AdminDashboardClient({
                   playingDuration: selectedBooking.playing_duration_label,
                   estimatedTotal: selectedBooking.estimated_total,
                   action:
-                    selectedBooking.status === "pending"
+                    selectedBooking.status === "pending" ||
+                    selectedBooking.status === "cancellation_requested"
                       ? "contact"
                       : selectedBooking.status,
                   note: actionReason || selectedBooking.admin_notes,

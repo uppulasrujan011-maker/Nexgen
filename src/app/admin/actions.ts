@@ -13,6 +13,7 @@ import {
 import { loadWebsiteConfigWithClient } from "@/lib/supabase/site-config";
 import type { BookingRecord } from "@/lib/supabase/client";
 import type {
+  BookingAuditLogRecord,
   GalleryCategory,
   ManagedOffer,
   PublicWebsiteConfig,
@@ -211,6 +212,130 @@ export async function adminSignOutAction(): Promise<void> {
   const supabase = await createServerSupabaseClient();
   await supabase.auth.signOut();
   revalidatePath("/admin");
+}
+
+export async function adminApproveCancellationAction(
+  bookingId: number,
+  reason?: string
+): Promise<AdminActionResult> {
+  const { admin } = await getVerifiedAdmin();
+  if (!admin) {
+    return { ok: false, error: "Unauthorized: admin access required." };
+  }
+
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase.rpc("admin_approve_cancellation", {
+    p_booking_id: bookingId,
+    p_reason: reason?.trim() || null,
+  });
+
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+
+  revalidatePath("/admin");
+  revalidatePath("/booking");
+  return { ok: true, booking: data as BookingRecord };
+}
+
+export async function adminRejectCancellationAction(
+  bookingId: number,
+  reason?: string
+): Promise<AdminActionResult> {
+  const { admin } = await getVerifiedAdmin();
+  if (!admin) {
+    return { ok: false, error: "Unauthorized: admin access required." };
+  }
+
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase.rpc("admin_reject_cancellation", {
+    p_booking_id: bookingId,
+    p_reason: reason?.trim() || null,
+  });
+
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+
+  revalidatePath("/admin");
+  revalidatePath("/booking");
+  return { ok: true, booking: data as BookingRecord };
+}
+
+export async function adminApproveExtensionAction(
+  bookingId: number
+): Promise<AdminActionResult> {
+  const { admin } = await getVerifiedAdmin();
+  if (!admin) {
+    return { ok: false, error: "Unauthorized: admin access required." };
+  }
+
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase.rpc("admin_approve_extension", {
+    p_booking_id: bookingId,
+  });
+
+  if (error) {
+    const isConflict =
+      error.code === "23505" ||
+      error.message.toLowerCase().includes("conflict") ||
+      error.message.toLowerCase().includes("occupies");
+    return { ok: false, conflict: isConflict, error: error.message };
+  }
+
+  revalidatePath("/admin");
+  revalidatePath("/booking");
+  return { ok: true, booking: data as BookingRecord };
+}
+
+export async function adminRejectExtensionAction(
+  bookingId: number,
+  reason?: string
+): Promise<AdminActionResult> {
+  const { admin } = await getVerifiedAdmin();
+  if (!admin) {
+    return { ok: false, error: "Unauthorized: admin access required." };
+  }
+
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase.rpc("admin_reject_extension", {
+    p_booking_id: bookingId,
+    p_reason: reason?.trim() || null,
+  });
+
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+
+  revalidatePath("/admin");
+  revalidatePath("/booking");
+  return { ok: true, booking: data as BookingRecord };
+}
+
+export async function adminGetBookingAuditLogsAction(
+  bookingId: number
+): Promise<{
+  ok: boolean;
+  logs?: BookingAuditLogRecord[];
+  error?: string;
+}> {
+  const { admin } = await getVerifiedAdmin();
+  if (!admin) {
+    return { ok: false, error: "Unauthorized: admin access required." };
+  }
+
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase
+    .from("booking_audit_logs")
+    .select("*")
+    .eq("booking_id", bookingId)
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+
+  return { ok: true, logs: (data as BookingAuditLogRecord[]) ?? [] };
 }
 
 /* ============================================================================

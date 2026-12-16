@@ -116,6 +116,16 @@ ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS playing_duration_label text
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS customer_phone_digits text NOT NULL DEFAULT '';
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS hourly_rate numeric(10, 2);
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS admin_notes text;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS management_token_hash text;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS cancellation_reason text;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS cancellation_requested_at timestamptz;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_status text NOT NULL DEFAULT 'none';
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_minutes integer;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_start_minute integer;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_end_time text;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_charge numeric(10, 2);
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_requested_at timestamptz;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_resolved_at timestamptz;
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS confirmed_at timestamptz;
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS confirmed_by uuid;
@@ -169,13 +179,13 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'bookings_selected_duration_check' AND conrelid = 'public.bookings'::regclass
   ) THEN
-    ALTER TABLE public.bookings ADD CONSTRAINT bookings_selected_duration_check CHECK (selected_duration_minutes IN (60, 90, 120, 180, 240));
+    ALTER TABLE public.bookings ADD CONSTRAINT bookings_selected_duration_check CHECK (selected_duration_minutes >= 60 AND selected_duration_minutes <= 600 AND selected_duration_minutes % 30 = 0);
   END IF;
 
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'bookings_effective_playing_check' AND conrelid = 'public.bookings'::regclass
   ) THEN
-    ALTER TABLE public.bookings ADD CONSTRAINT bookings_effective_playing_check CHECK (effective_playing_minutes IN (60, 90, 120, 180, 240));
+    ALTER TABLE public.bookings ADD CONSTRAINT bookings_effective_playing_check CHECK (effective_playing_minutes >= 60 AND effective_playing_minutes <= 600 AND effective_playing_minutes % 30 = 0);
   END IF;
 
   IF NOT EXISTS (
@@ -199,9 +209,19 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'bookings_status_check' AND conrelid = 'public.bookings'::regclass
   ) THEN
-    ALTER TABLE public.bookings ADD CONSTRAINT bookings_status_check CHECK (status IN ('pending', 'confirmed', 'rejected', 'cancelled'));
+    ALTER TABLE public.bookings ADD CONSTRAINT bookings_status_check CHECK (status IN ('pending', 'confirmed', 'cancellation_requested', 'rejected', 'cancelled'));
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'bookings_extension_status_check' AND conrelid = 'public.bookings'::regclass
+  ) THEN
+    ALTER TABLE public.bookings ADD CONSTRAINT bookings_extension_status_check CHECK (extension_status IN ('none', 'pending', 'approved', 'rejected'));
   END IF;
 END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS bookings_token_hash_uniq
+  ON public.bookings (management_token_hash)
+  WHERE management_token_hash IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS bookings_turf_date_idx ON public.bookings (turf_id, booking_date);
 CREATE INDEX IF NOT EXISTS bookings_status_created_idx ON public.bookings (status, created_at DESC);
@@ -218,10 +238,12 @@ CREATE TABLE IF NOT EXISTS public.booked_slot_hours (
   slot_hour integer NOT NULL,
   slot_minute integer,
   status text NOT NULL DEFAULT 'confirmed',
+  is_extension boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
 ALTER TABLE public.booked_slot_hours ADD COLUMN IF NOT EXISTS slot_minute integer;
+ALTER TABLE public.booked_slot_hours ADD COLUMN IF NOT EXISTS is_extension boolean NOT NULL DEFAULT false;
 UPDATE public.booked_slot_hours SET slot_minute = slot_hour * 60 WHERE slot_minute IS NULL;
 
 -- Drop legacy indexes/triggers before rebuilding 30-min active (pending + confirmed) locks
@@ -377,9 +399,61 @@ CREATE TRIGGER trg_touch_booking_updated_at
 DROP FUNCTION IF EXISTS public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric);
 DROP FUNCTION IF EXISTS public.admin_reschedule_booking(bigint, text, text, date, integer, text, text, integer, integer, text, text, numeric, text, numeric);
 
+-- ----------------------------------------------------------------------------
+-- 4B. Booking Audit Logs Table & Formatting Helpers
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.booking_audit_logs (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  booking_id bigint NOT NULL REFERENCES public.bookings(id) ON DELETE CASCADE,
+  action text NOT NULL,
+  actor_type text NOT NULL CHECK (actor_type IN ('customer', 'admin', 'system')),
+  actor_label text NOT NULL DEFAULT 'System',
+  summary text NOT NULL,
+  previous_values jsonb,
+  new_values jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS booking_audit_logs_booking_created_idx
+  ON public.booking_audit_logs (booking_id, created_at DESC);
+
+CREATE OR REPLACE FUNCTION public.format_minute_12h(p_minute integer)
+RETURNS text
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = ''
+AS $$
+DECLARE
+  v_norm integer := ((p_minute % 1440) + 1440) % 1440;
+  v_hour24 integer := v_norm / 60;
+  v_min integer := v_norm % 60;
+  v_suffix text := CASE WHEN v_hour24 >= 12 THEN 'PM' ELSE 'AM' END;
+  v_hour12 integer := CASE WHEN v_hour24 % 12 = 0 THEN 12 ELSE v_hour24 % 12 END;
+BEGIN
+  RETURN v_hour12::text || ':' || lpad(v_min::text, 2, '0') || ' ' || v_suffix;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.format_duration_label(p_minutes integer)
+RETURNS text
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = ''
+AS $$
+DECLARE
+  v_hours numeric := p_minutes / 60.0;
+BEGIN
+  IF p_minutes = 60 THEN RETURN '1 Hour'; END IF;
+  IF p_minutes % 60 = 0 THEN RETURN (p_minutes / 60)::text || ' Hours'; END IF;
+  RETURN trim(to_char(v_hours, 'FM999990.9')) || ' Hours';
+END;
+$$;
+
 -- Atomic customer booking creation: saves PENDING request AND locks all 30-minute
 -- slot blocks inside a single transaction so simultaneous overlapping requests
 -- cannot both succeed.
+DROP FUNCTION IF EXISTS public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric, integer);
+
 CREATE OR REPLACE FUNCTION public.create_booking_request(
   p_reference_id text,
   p_turf_id text,
@@ -399,7 +473,8 @@ CREATE OR REPLACE FUNCTION public.create_booking_request(
   p_hourly_rate numeric DEFAULT 800,
   p_applied_offer text DEFAULT NULL,
   p_estimated_total numeric DEFAULT 800,
-  p_start_minute integer DEFAULT NULL
+  p_start_minute integer DEFAULT NULL,
+  p_token_hash text DEFAULT NULL
 )
 RETURNS public.bookings
 LANGUAGE plpgsql
@@ -475,7 +550,8 @@ BEGIN
     hourly_rate,
     applied_offer,
     estimated_total,
-    status
+    status,
+    management_token_hash
   ) VALUES (
     p_reference_id,
     p_turf_id,
@@ -496,7 +572,8 @@ BEGIN
     p_hourly_rate,
     p_applied_offer,
     p_estimated_total,
-    'pending'
+    'pending',
+    nullif(trim(coalesce(p_token_hash, '')), '')
   )
   RETURNING * INTO v_booking;
 
@@ -509,14 +586,16 @@ BEGIN
         booking_date,
         slot_hour,
         slot_minute,
-        status
+        status,
+        is_extension
       ) VALUES (
         v_booking.id,
         p_turf_id,
         p_booking_date,
         (v_slot_min / 60)::integer,
         v_slot_min,
-        'pending'
+        'pending',
+        false
       );
     END LOOP;
   EXCEPTION
@@ -524,6 +603,30 @@ BEGIN
       RAISE EXCEPTION 'Slot conflict: One or more time blocks in this range are already pending review or booked.'
         USING ERRCODE = '23505';
   END;
+
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'created',
+    'customer',
+    coalesce(nullif(trim(p_customer_name), ''), 'Customer'),
+    'Submitted booking request (' || p_reference_id || ') for ' || p_turf_name || ' on ' || p_booking_date::text || ' (' || p_start_time || ' - ' || p_end_time || ').',
+    NULL,
+    jsonb_build_object(
+      'status', 'pending',
+      'start_time', p_start_time,
+      'end_time', p_end_time,
+      'playing_duration_label', p_playing_duration_label,
+      'estimated_total', p_estimated_total
+    )
+  );
 
   RETURN v_booking;
 END;
@@ -591,6 +694,24 @@ BEGIN
   WHERE id = p_booking_id
   RETURNING * INTO v_booking;
 
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'admin_confirmed',
+    'admin',
+    'Admin',
+    'Admin confirmed booking and locked slots (' || v_booking.start_time || ' - ' || v_booking.end_time || ').',
+    jsonb_build_object('status', 'pending'),
+    jsonb_build_object('status', 'confirmed')
+  );
+
   RETURN v_booking;
 END;
 $$;
@@ -632,6 +753,24 @@ BEGIN
   WHERE id = p_booking_id
   RETURNING * INTO v_booking;
 
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'admin_rejected',
+    'admin',
+    'Admin',
+    'Admin rejected pending request and released slots.' || CASE WHEN nullif(trim(p_reason), '') IS NOT NULL THEN ' Reason: ' || trim(p_reason) ELSE '' END,
+    jsonb_build_object('status', 'pending'),
+    jsonb_build_object('status', 'rejected')
+  );
+
   RETURN v_booking;
 END;
 $$;
@@ -644,6 +783,7 @@ SET search_path = ''
 AS $$
 DECLARE
   v_booking public.bookings;
+  v_prev_status text;
 BEGIN
   IF NOT public.is_admin() THEN
     RAISE EXCEPTION 'Unauthorized: admin access required.' USING ERRCODE = '42501';
@@ -658,7 +798,9 @@ BEGIN
     RAISE EXCEPTION 'Booking record not found.' USING ERRCODE = 'P0002';
   END IF;
 
-  IF v_booking.status NOT IN ('pending', 'confirmed') THEN
+  v_prev_status := v_booking.status;
+
+  IF v_booking.status NOT IN ('pending', 'confirmed', 'cancellation_requested') THEN
     RAISE EXCEPTION 'Booking is already %.', upper(v_booking.status) USING ERRCODE = 'P0001';
   END IF;
 
@@ -667,10 +809,30 @@ BEGIN
   UPDATE public.bookings
   SET
     status = 'cancelled',
+    extension_status = CASE WHEN extension_status = 'pending' THEN 'rejected' ELSE extension_status END,
+    extension_resolved_at = CASE WHEN extension_status = 'pending' THEN now() ELSE extension_resolved_at END,
     admin_notes = coalesce(nullif(trim(p_reason), ''), admin_notes),
     updated_at = now()
   WHERE id = p_booking_id
   RETURNING * INTO v_booking;
+
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'admin_cancelled',
+    'admin',
+    'Admin',
+    'Admin cancelled booking and released all reserved slots.' || CASE WHEN nullif(trim(p_reason), '') IS NOT NULL THEN ' Reason: ' || trim(p_reason) ELSE '' END,
+    jsonb_build_object('status', v_prev_status),
+    jsonb_build_object('status', 'cancelled')
+  );
 
   RETURN v_booking;
 END;
@@ -700,6 +862,7 @@ SET search_path = ''
 AS $$
 DECLARE
   v_booking public.bookings;
+  v_prev_booking public.bookings;
   v_start_minute integer;
   v_half_hours integer;
   v_offset integer;
@@ -718,6 +881,8 @@ BEGIN
     RAISE EXCEPTION 'Booking record not found.' USING ERRCODE = 'P0002';
   END IF;
 
+  v_prev_booking := v_booking;
+
   IF v_booking.status NOT IN ('pending', 'confirmed') THEN
     RAISE EXCEPTION 'Only PENDING or CONFIRMED bookings can be rescheduled.' USING ERRCODE = 'P0001';
   END IF;
@@ -733,8 +898,8 @@ BEGIN
   BEGIN
     FOR v_offset IN 0..(v_half_hours - 1) LOOP
       v_slot_min := v_start_minute + v_offset * 30;
-      INSERT INTO public.booked_slot_hours (booking_id, turf_id, booking_date, slot_hour, slot_minute, status)
-      VALUES (p_booking_id, p_turf_id, p_booking_date, (v_slot_min / 60)::integer, v_slot_min, v_booking.status);
+      INSERT INTO public.booked_slot_hours (booking_id, turf_id, booking_date, slot_hour, slot_minute, status, is_extension)
+      VALUES (p_booking_id, p_turf_id, p_booking_date, (v_slot_min / 60)::integer, v_slot_min, v_booking.status, false);
     END LOOP;
   EXCEPTION
     WHEN unique_violation THEN
@@ -758,11 +923,729 @@ BEGIN
     hourly_rate = p_hourly_rate,
     applied_offer = p_applied_offer,
     estimated_total = p_estimated_total,
+    extension_status = CASE WHEN extension_status = 'pending' THEN 'rejected' ELSE extension_status END,
+    extension_resolved_at = CASE WHEN extension_status = 'pending' THEN now() ELSE extension_resolved_at END,
     updated_at = now()
   WHERE id = p_booking_id
   RETURNING * INTO v_booking;
 
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'admin_rescheduled',
+    'admin',
+    'Admin',
+    'Admin rescheduled booking from ' || v_prev_booking.turf_name || ' (' || v_prev_booking.booking_date::text || ' ' || v_prev_booking.start_time || '-' || v_prev_booking.end_time || ') to ' || p_turf_name || ' (' || p_booking_date::text || ' ' || p_start_time || '-' || p_end_time || ').',
+    jsonb_build_object(
+      'turf_id', v_prev_booking.turf_id,
+      'booking_date', v_prev_booking.booking_date,
+      'start_time', v_prev_booking.start_time,
+      'end_time', v_prev_booking.end_time,
+      'estimated_total', v_prev_booking.estimated_total
+    ),
+    jsonb_build_object(
+      'turf_id', p_turf_id,
+      'booking_date', p_booking_date,
+      'start_time', p_start_time,
+      'end_time', p_end_time,
+      'estimated_total', p_estimated_total
+    )
+  );
+
   RETURN v_booking;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 5B. Admin Cancellation & Extension Approval RPCs
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.admin_approve_cancellation(p_booking_id bigint, p_reason text DEFAULT NULL)
+RETURNS public.bookings
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_booking public.bookings;
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Unauthorized: admin access required.' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_booking
+  FROM public.bookings
+  WHERE id = p_booking_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Booking record not found.' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_booking.status <> 'cancellation_requested' THEN
+    RAISE EXCEPTION 'Only CANCELLATION REQUESTED bookings can be approved for cancellation (current status: %).', upper(v_booking.status)
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  DELETE FROM public.booked_slot_hours WHERE booking_id = p_booking_id;
+
+  UPDATE public.bookings
+  SET
+    status = 'cancelled',
+    extension_status = CASE WHEN extension_status = 'pending' THEN 'rejected' ELSE extension_status END,
+    extension_resolved_at = CASE WHEN extension_status = 'pending' THEN now() ELSE extension_resolved_at END,
+    admin_notes = coalesce(nullif(trim(p_reason), ''), admin_notes),
+    updated_at = now()
+  WHERE id = p_booking_id
+  RETURNING * INTO v_booking;
+
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'admin_approved_cancellation',
+    'admin',
+    'Admin',
+    'Admin approved cancellation request and released reserved slots.' || CASE WHEN nullif(trim(p_reason), '') IS NOT NULL THEN ' Note: ' || trim(p_reason) ELSE '' END,
+    jsonb_build_object('status', 'cancellation_requested'),
+    jsonb_build_object('status', 'cancelled')
+  );
+
+  RETURN v_booking;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_reject_cancellation(p_booking_id bigint, p_reason text DEFAULT NULL)
+RETURNS public.bookings
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_booking public.bookings;
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Unauthorized: admin access required.' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_booking
+  FROM public.bookings
+  WHERE id = p_booking_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Booking record not found.' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_booking.status <> 'cancellation_requested' THEN
+    RAISE EXCEPTION 'Only CANCELLATION REQUESTED bookings can be restored to confirmed.' USING ERRCODE = 'P0001';
+  END IF;
+
+  UPDATE public.bookings
+  SET
+    status = 'confirmed',
+    admin_notes = coalesce(nullif(trim(p_reason), ''), admin_notes),
+    updated_at = now()
+  WHERE id = p_booking_id
+  RETURNING * INTO v_booking;
+
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'admin_rejected_cancellation',
+    'admin',
+    'Admin',
+    'Admin rejected cancellation request and restored CONFIRMED booking (slots kept blocked).' || CASE WHEN nullif(trim(p_reason), '') IS NOT NULL THEN ' Reason: ' || trim(p_reason) ELSE '' END,
+    jsonb_build_object('status', 'cancellation_requested'),
+    jsonb_build_object('status', 'confirmed')
+  );
+
+  RETURN v_booking;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_approve_extension(p_booking_id bigint)
+RETURNS public.bookings
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_booking public.bookings;
+  v_prev public.bookings;
+  v_new_selected_mins integer;
+  v_new_playing_mins integer;
+  v_new_duration_label text;
+  v_new_total numeric;
+  v_ext_start integer;
+  v_half_hours integer;
+  v_offset integer;
+  v_slot_min integer;
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Unauthorized: admin access required.' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_booking
+  FROM public.bookings
+  WHERE id = p_booking_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Booking record not found.' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_booking.status <> 'confirmed' OR v_booking.extension_status <> 'pending' OR v_booking.extension_minutes IS NULL THEN
+    RAISE EXCEPTION 'No pending extension request exists for this booking.' USING ERRCODE = 'P0001';
+  END IF;
+
+  v_prev := v_booking;
+  v_ext_start := coalesce(v_booking.extension_start_minute, coalesce(v_booking.start_minute, v_booking.start_hour * 60) + v_booking.effective_playing_minutes);
+  v_half_hours := GREATEST(1, CEIL(v_booking.extension_minutes / 30.0)::integer);
+
+  -- Promote pending extension locks if present, or lock atomically if missing
+  UPDATE public.booked_slot_hours
+  SET status = 'confirmed', is_extension = false
+  WHERE booking_id = p_booking_id
+    AND is_extension = true;
+
+  BEGIN
+    FOR v_offset IN 0..(v_half_hours - 1) LOOP
+      v_slot_min := v_ext_start + v_offset * 30;
+      IF NOT EXISTS (
+        SELECT 1 FROM public.booked_slot_hours
+        WHERE booking_id = p_booking_id
+          AND turf_id = v_booking.turf_id
+          AND booking_date = v_booking.booking_date
+          AND slot_minute = v_slot_min
+          AND status = 'confirmed'
+      ) THEN
+        INSERT INTO public.booked_slot_hours (
+          booking_id, turf_id, booking_date, slot_hour, slot_minute, status, is_extension
+        ) VALUES (
+          p_booking_id, v_booking.turf_id, v_booking.booking_date, (v_slot_min / 60)::integer, v_slot_min, 'confirmed', false
+        );
+      END IF;
+    END LOOP;
+  EXCEPTION
+    WHEN unique_violation THEN
+      RAISE EXCEPTION 'Extension slot conflict: Another booking occupies the extension window.' USING ERRCODE = '23505';
+  END;
+
+  v_new_selected_mins := v_booking.selected_duration_minutes + v_booking.extension_minutes;
+  v_new_playing_mins := v_booking.effective_playing_minutes + v_booking.extension_minutes;
+  v_new_duration_label := public.format_duration_label(v_new_playing_mins);
+  v_new_total := coalesce(v_booking.estimated_total, 0) + coalesce(v_booking.extension_charge, 0);
+
+  UPDATE public.bookings
+  SET
+    end_time = coalesce(v_booking.extension_end_time, public.format_minute_12h(v_ext_start + v_booking.extension_minutes)),
+    selected_duration_minutes = v_new_selected_mins,
+    effective_playing_minutes = v_new_playing_mins,
+    playing_duration_label = v_new_duration_label,
+    estimated_total = v_new_total,
+    extension_status = 'approved',
+    extension_resolved_at = now(),
+    updated_at = now()
+  WHERE id = p_booking_id
+  RETURNING * INTO v_booking;
+
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'admin_approved_extension',
+    'admin',
+    'Admin',
+    'Admin approved +' || public.format_duration_label(v_prev.extension_minutes) || ' extension. New time: ' || v_prev.start_time || ' - ' || v_booking.end_time || ' (Total ₹' || v_new_total::text || ').',
+    jsonb_build_object(
+      'end_time', v_prev.end_time,
+      'effective_playing_minutes', v_prev.effective_playing_minutes,
+      'playing_duration_label', v_prev.playing_duration_label,
+      'estimated_total', v_prev.estimated_total
+    ),
+    jsonb_build_object(
+      'end_time', v_booking.end_time,
+      'effective_playing_minutes', v_booking.effective_playing_minutes,
+      'playing_duration_label', v_booking.playing_duration_label,
+      'estimated_total', v_booking.estimated_total,
+      'extension_minutes', v_prev.extension_minutes,
+      'extension_charge', v_prev.extension_charge
+    )
+  );
+
+  RETURN v_booking;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_reject_extension(p_booking_id bigint, p_reason text DEFAULT NULL)
+RETURNS public.bookings
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_booking public.bookings;
+  v_prev public.bookings;
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Unauthorized: admin access required.' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_booking
+  FROM public.bookings
+  WHERE id = p_booking_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Booking record not found.' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_booking.extension_status <> 'pending' THEN
+    RAISE EXCEPTION 'No pending extension request exists for this booking.' USING ERRCODE = 'P0001';
+  END IF;
+
+  v_prev := v_booking;
+
+  DELETE FROM public.booked_slot_hours
+  WHERE booking_id = p_booking_id
+    AND is_extension = true;
+
+  UPDATE public.bookings
+  SET
+    extension_status = 'rejected',
+    extension_resolved_at = now(),
+    admin_notes = coalesce(nullif(trim(p_reason), ''), admin_notes),
+    updated_at = now()
+  WHERE id = p_booking_id
+  RETURNING * INTO v_booking;
+
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'admin_rejected_extension',
+    'admin',
+    'Admin',
+    'Admin rejected +' || coalesce(public.format_duration_label(v_prev.extension_minutes), 'extension') || ' request and released temporary extension slots. Original booking unchanged.' || CASE WHEN nullif(trim(p_reason), '') IS NOT NULL THEN ' Reason: ' || trim(p_reason) ELSE '' END,
+    jsonb_build_object(
+      'extension_status', 'pending',
+      'extension_end_time', v_prev.extension_end_time,
+      'extension_charge', v_prev.extension_charge
+    ),
+    jsonb_build_object(
+      'extension_status', 'rejected',
+      'end_time', v_booking.end_time,
+      'estimated_total', v_booking.estimated_total
+    )
+  );
+
+  RETURN v_booking;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 5C. Customer Self-Service Token RPCs (SHA-256 Token Verified, Zero PII Leak)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.get_booking_by_token(p_token_hash text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_booking public.bookings;
+  v_logs jsonb;
+BEGIN
+  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT * INTO v_booking
+  FROM public.bookings
+  WHERE management_token_hash = p_token_hash
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', l.id,
+        'booking_id', l.booking_id,
+        'action', l.action,
+        'actor_type', l.actor_type,
+        'actor_label', l.actor_label,
+        'summary', l.summary,
+        'previous_values', l.previous_values,
+        'new_values', l.new_values,
+        'created_at', l.created_at
+      )
+      ORDER BY l.created_at DESC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_logs
+  FROM public.booking_audit_logs l
+  WHERE l.booking_id = v_booking.id;
+
+  RETURN jsonb_build_object(
+    'booking',
+    jsonb_build_object(
+      'id', v_booking.id,
+      'reference_id', v_booking.reference_id,
+      'turf_id', v_booking.turf_id,
+      'turf_name', v_booking.turf_name,
+      'booking_date', v_booking.booking_date,
+      'start_hour', v_booking.start_hour,
+      'start_minute', coalesce(v_booking.start_minute, v_booking.start_hour * 60),
+      'start_time', v_booking.start_time,
+      'end_time', v_booking.end_time,
+      'selected_duration_minutes', v_booking.selected_duration_minutes,
+      'effective_playing_minutes', v_booking.effective_playing_minutes,
+      'playing_duration_label', v_booking.playing_duration_label,
+      'customer_name', v_booking.customer_name,
+      'customer_phone', v_booking.customer_phone,
+      'player_count', v_booking.player_count,
+      'special_requests', v_booking.special_requests,
+      'pricing_tier', v_booking.pricing_tier,
+      'hourly_rate', v_booking.hourly_rate,
+      'applied_offer', v_booking.applied_offer,
+      'estimated_total', v_booking.estimated_total,
+      'status', v_booking.status,
+      'cancellation_reason', v_booking.cancellation_reason,
+      'cancellation_requested_at', v_booking.cancellation_requested_at,
+      'extension_status', v_booking.extension_status,
+      'extension_minutes', v_booking.extension_minutes,
+      'extension_start_minute', v_booking.extension_start_minute,
+      'extension_end_time', v_booking.extension_end_time,
+      'extension_charge', v_booking.extension_charge,
+      'extension_requested_at', v_booking.extension_requested_at,
+      'extension_resolved_at', v_booking.extension_resolved_at,
+      'admin_notes', v_booking.admin_notes,
+      'created_at', v_booking.created_at,
+      'updated_at', v_booking.updated_at,
+      'confirmed_at', v_booking.confirmed_at
+    ),
+    'auditLogs',
+    v_logs
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.customer_cancel_pending_by_token(
+  p_token_hash text,
+  p_reason text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_booking public.bookings;
+BEGIN
+  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'Invalid or expired booking management token.' USING ERRCODE = 'P0002';
+  END IF;
+
+  SELECT * INTO v_booking
+  FROM public.bookings
+  WHERE management_token_hash = p_token_hash
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Booking not found for this management token.' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_booking.status <> 'pending' THEN
+    RAISE EXCEPTION 'Immediate cancellation is only available for PENDING requests. Confirmed bookings require a cancellation request.' USING ERRCODE = 'P0001';
+  END IF;
+
+  DELETE FROM public.booked_slot_hours WHERE booking_id = v_booking.id;
+
+  UPDATE public.bookings
+  SET
+    status = 'cancelled',
+    cancellation_reason = nullif(trim(p_reason), ''),
+    cancellation_requested_at = now(),
+    updated_at = now()
+  WHERE id = v_booking.id;
+
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'customer_cancelled_pending',
+    'customer',
+    v_booking.customer_name,
+    'Customer cancelled pending booking request and released temporarily held slots.' || CASE WHEN nullif(trim(p_reason), '') IS NOT NULL THEN ' Reason: ' || trim(p_reason) ELSE '' END,
+    jsonb_build_object('status', 'pending'),
+    jsonb_build_object('status', 'cancelled')
+  );
+
+  RETURN public.get_booking_by_token(p_token_hash);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.customer_request_cancellation_by_token(
+  p_token_hash text,
+  p_reason text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_booking public.bookings;
+BEGIN
+  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'Invalid or expired booking management token.' USING ERRCODE = 'P0002';
+  END IF;
+
+  SELECT * INTO v_booking
+  FROM public.bookings
+  WHERE management_token_hash = p_token_hash
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Booking not found for this management token.' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_booking.status <> 'confirmed' THEN
+    RAISE EXCEPTION 'Cancellation requests can only be submitted for CONFIRMED bookings.' USING ERRCODE = 'P0001';
+  END IF;
+
+  UPDATE public.bookings
+  SET
+    status = 'cancellation_requested',
+    cancellation_reason = nullif(trim(p_reason), ''),
+    cancellation_requested_at = now(),
+    updated_at = now()
+  WHERE id = v_booking.id;
+
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'customer_requested_cancellation',
+    'customer',
+    v_booking.customer_name,
+    'Customer requested cancellation for confirmed booking. Confirmed slots remain blocked pending admin approval.' || CASE WHEN nullif(trim(p_reason), '') IS NOT NULL THEN ' Reason: ' || trim(p_reason) ELSE '' END,
+    jsonb_build_object('status', 'confirmed'),
+    jsonb_build_object('status', 'cancellation_requested')
+  );
+
+  RETURN public.get_booking_by_token(p_token_hash);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.customer_request_extension_by_token(
+  p_token_hash text,
+  p_extension_minutes integer
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_booking public.bookings;
+  v_open_hr integer := 6;
+  v_close_hr integer := 24;
+  v_site_status text := 'open';
+  v_booking_enabled boolean := true;
+  v_weekday_rate integer;
+  v_weekend_rate integer;
+  v_turf_maintenance boolean := false;
+  v_is_weekend boolean;
+  v_rate integer;
+  v_ext_start integer;
+  v_ext_end integer;
+  v_ext_end_label text;
+  v_ext_charge numeric;
+  v_half_hours integer;
+  v_offset integer;
+  v_slot_min integer;
+BEGIN
+  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'Invalid or expired booking management token.' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF p_extension_minutes NOT IN (60, 120) THEN
+    RAISE EXCEPTION 'Extension duration must be 1 Hour (60 mins) or 2 Hours (120 mins).' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT * INTO v_booking
+  FROM public.bookings
+  WHERE management_token_hash = p_token_hash
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Booking not found for this management token.' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_booking.status <> 'confirmed' THEN
+    RAISE EXCEPTION 'Only CONFIRMED bookings can request an extension.' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_booking.extension_status = 'pending' THEN
+    RAISE EXCEPTION 'An extension request is already awaiting admin approval for this booking.' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT site_status, booking_enabled, opening_hour_24, closing_hour_24
+  INTO v_site_status, v_booking_enabled, v_open_hr, v_close_hr
+  FROM public.site_settings
+  WHERE id = 1;
+
+  IF v_site_status = 'closed' OR NOT coalesce(v_booking_enabled, true) THEN
+    RAISE EXCEPTION 'Booking changes are temporarily unavailable right now.' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT weekday_rate, weekend_rate, is_maintenance
+  INTO v_weekday_rate, v_weekend_rate, v_turf_maintenance
+  FROM public.turf_configs
+  WHERE id = v_booking.turf_id;
+
+  IF NOT FOUND THEN
+    v_weekday_rate := CASE WHEN v_booking.turf_id = 'turf-1' THEN 800 ELSE 600 END;
+    v_weekend_rate := CASE WHEN v_booking.turf_id = 'turf-1' THEN 1000 ELSE 700 END;
+    v_turf_maintenance := false;
+  END IF;
+
+  IF coalesce(v_turf_maintenance, false) THEN
+    RAISE EXCEPTION 'This turf is currently marked under maintenance and cannot be extended.' USING ERRCODE = 'P0001';
+  END IF;
+
+  v_ext_start := coalesce(v_booking.start_minute, v_booking.start_hour * 60) + v_booking.effective_playing_minutes;
+  v_ext_end := v_ext_start + p_extension_minutes;
+
+  IF v_ext_start % 30 <> 0
+     OR v_ext_start < coalesce(v_open_hr, 6) * 60
+     OR v_ext_end > coalesce(v_close_hr, 24) * 60
+     OR v_ext_end > 1440 THEN
+    RAISE EXCEPTION 'Requested extension extends outside arena operating hours.' USING ERRCODE = 'P0001';
+  END IF;
+
+  v_is_weekend := EXTRACT(ISODOW FROM v_booking.booking_date) IN (6, 7);
+  v_rate := CASE WHEN v_is_weekend THEN v_weekend_rate ELSE v_weekday_rate END;
+  v_ext_charge := ROUND((v_rate * (p_extension_minutes / 60.0))::numeric, 2);
+  v_ext_end_label := public.format_minute_12h(v_ext_end);
+  v_half_hours := GREATEST(1, CEIL(p_extension_minutes / 30.0)::integer);
+
+  -- Atomically reserve extension slots without modifying the original confirmed booking
+  BEGIN
+    FOR v_offset IN 0..(v_half_hours - 1) LOOP
+      v_slot_min := v_ext_start + v_offset * 30;
+      INSERT INTO public.booked_slot_hours (
+        booking_id,
+        turf_id,
+        booking_date,
+        slot_hour,
+        slot_minute,
+        status,
+        is_extension
+      ) VALUES (
+        v_booking.id,
+        v_booking.turf_id,
+        v_booking.booking_date,
+        (v_slot_min / 60)::integer,
+        v_slot_min,
+        'pending',
+        true
+      );
+    END LOOP;
+  EXCEPTION
+    WHEN unique_violation THEN
+      RAISE EXCEPTION 'Requested extension time is unavailable because one or more consecutive slots are already pending or booked.'
+        USING ERRCODE = '23505';
+  END;
+
+  UPDATE public.bookings
+  SET
+    extension_status = 'pending',
+    extension_minutes = p_extension_minutes,
+    extension_start_minute = v_ext_start,
+    extension_end_time = v_ext_end_label,
+    extension_charge = v_ext_charge,
+    extension_requested_at = now(),
+    extension_resolved_at = NULL,
+    updated_at = now()
+  WHERE id = v_booking.id;
+
+  INSERT INTO public.booking_audit_logs (
+    booking_id,
+    action,
+    actor_type,
+    actor_label,
+    summary,
+    previous_values,
+    new_values
+  ) VALUES (
+    v_booking.id,
+    'customer_requested_extension',
+    'customer',
+    v_booking.customer_name,
+    'Customer requested +' || public.format_duration_label(p_extension_minutes) || ' extension (' || v_booking.end_time || ' - ' || v_ext_end_label || ', +₹' || v_ext_charge::text || '). Temporary extension slots held pending admin approval.',
+    jsonb_build_object(
+      'end_time', v_booking.end_time,
+      'estimated_total', v_booking.estimated_total
+    ),
+    jsonb_build_object(
+      'extension_status', 'pending',
+      'extension_minutes', p_extension_minutes,
+      'extension_end_time', v_ext_end_label,
+      'extension_charge', v_ext_charge
+    )
+  );
+
+  RETURN public.get_booking_by_token(p_token_hash);
 END;
 $$;
 
@@ -780,8 +1663,23 @@ REVOKE ALL ON public.booked_slot_hours FROM anon;
 GRANT SELECT (turf_id, booking_date, slot_hour, slot_minute, status) ON public.booked_slot_hours TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.booked_slot_hours TO authenticated;
 
-REVOKE ALL ON FUNCTION public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric, integer) TO anon, authenticated;
+REVOKE ALL ON public.booking_audit_logs FROM anon;
+GRANT SELECT, INSERT ON public.booking_audit_logs TO authenticated;
+
+REVOKE ALL ON FUNCTION public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric, integer, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric, integer, text) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.get_booking_by_token(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_booking_by_token(text) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.customer_cancel_pending_by_token(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.customer_cancel_pending_by_token(text, text) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.customer_request_cancellation_by_token(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.customer_request_cancellation_by_token(text, text) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.customer_request_extension_by_token(text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.customer_request_extension_by_token(text, integer) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.admin_confirm_booking(bigint) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_confirm_booking(bigint) TO authenticated;
@@ -795,8 +1693,35 @@ GRANT EXECUTE ON FUNCTION public.admin_cancel_booking(bigint, text) TO authentic
 REVOKE ALL ON FUNCTION public.admin_reschedule_booking(bigint, text, text, date, integer, text, text, integer, integer, text, text, numeric, text, numeric, integer) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_reschedule_booking(bigint, text, text, date, integer, text, text, integer, integer, text, text, numeric, text, numeric, integer) TO authenticated;
 
+REVOKE ALL ON FUNCTION public.admin_approve_cancellation(bigint, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_approve_cancellation(bigint, text) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.admin_reject_cancellation(bigint, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_reject_cancellation(bigint, text) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.admin_approve_extension(bigint) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_approve_extension(bigint) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.admin_reject_extension(bigint, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_reject_extension(bigint, text) TO authenticated;
+
 ALTER TABLE public.bookings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.booked_slot_hours ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.booking_audit_logs ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Admins view booking audit logs" ON public.booking_audit_logs;
+CREATE POLICY "Admins view booking audit logs"
+  ON public.booking_audit_logs
+  FOR SELECT
+  TO authenticated
+  USING (public.is_admin());
+
+DROP POLICY IF EXISTS "Admins insert booking audit logs" ON public.booking_audit_logs;
+CREATE POLICY "Admins insert booking audit logs"
+  ON public.booking_audit_logs
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (public.is_admin());
 
 -- Bookings RLS
 DROP POLICY IF EXISTS "Public can submit booking requests" ON public.bookings;

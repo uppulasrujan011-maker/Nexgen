@@ -1,7 +1,12 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { TurfId } from "@/types/domain";
+import type {
+  BookingWorkflowStatus,
+  ExtensionRequestStatus,
+  TurfId,
+} from "@/types/domain";
 
-export type BookingStatus = "pending" | "confirmed" | "rejected" | "cancelled";
+export type BookingStatus = BookingWorkflowStatus;
+export type ExtensionStatus = ExtensionRequestStatus;
 
 export interface BookingRecord {
   id: number;
@@ -25,6 +30,15 @@ export interface BookingRecord {
   applied_offer: string | null;
   estimated_total: number | null;
   status: BookingStatus;
+  cancellation_reason?: string | null;
+  cancellation_requested_at?: string | null;
+  extension_status?: ExtensionStatus;
+  extension_minutes?: number | null;
+  extension_start_minute?: number | null;
+  extension_end_time?: string | null;
+  extension_charge?: number | null;
+  extension_requested_at?: string | null;
+  extension_resolved_at?: string | null;
   admin_notes: string | null;
   created_at: string;
   updated_at: string;
@@ -63,6 +77,18 @@ export interface SubmitBookingInput {
 export interface SubmitBookingResponse {
   ok: boolean;
   referenceId?: string;
+  managementToken?: string;
+  managementUrl?: string;
+  booking?: {
+    referenceId: string;
+    turfName: string;
+    bookingDate: string;
+    startTime: string;
+    endTime: string;
+    playingDurationLabel: string;
+    estimatedTotal: number;
+    status: BookingStatus;
+  };
   error?: string;
   conflict?: boolean;
   statusCode?: number;
@@ -202,6 +228,9 @@ export async function submitBookingRequest(
     return {
       ok: Boolean(res.ok && data.ok),
       referenceId: data.referenceId,
+      managementToken: data.managementToken,
+      managementUrl: data.managementUrl,
+      booking: data.booking,
       error: data.error,
       conflict: data.conflict,
       statusCode: res.status,

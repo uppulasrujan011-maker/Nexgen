@@ -9,9 +9,11 @@ import {
   Calendar,
   Check,
   Clock,
+  Copy,
   Database,
   ExternalLink,
   Info,
+  KeyRound,
   MapPin,
   MessageCircle,
   Phone,
@@ -19,6 +21,7 @@ import {
   Sun,
   User,
   Users,
+  X,
 } from "lucide-react";
 import { NexgenLogo } from "@/components/brand/NexgenLogo";
 import { TURFS } from "@/lib/config/site-data";
@@ -201,6 +204,7 @@ export function BookingPageClient({
   );
 
   const [selectedDateIso, setSelectedDateIso] = useState<string>("");
+  const [dateCleared, setDateCleared] = useState<boolean>(false);
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
   const [selectedStartMinute, setSelectedStartMinute] = useState<number | null>(
     null
@@ -226,25 +230,43 @@ export function BookingPageClient({
     phone: boolean;
   }>({ name: false, phone: false });
 
-  // Saved Pending Handoff Modal
+  // Saved Pending Handoff Modal & Manage My Booking persistence
   const [showHandoffModal, setShowHandoffModal] = useState<boolean>(false);
   const [generatedRefId, setGeneratedRefId] = useState<string>("");
   const [savedWhatsAppUrl, setSavedWhatsAppUrl] = useState<string>("");
+  const [copiedManageUrl, setCopiedManageUrl] = useState<boolean>(false);
+  const [submittedBooking, setSubmittedBooking] = useState<{
+    referenceId: string;
+    turfName: string;
+    dateLabel: string;
+    startTime: string;
+    endTime: string;
+    playingDurationLabel: string;
+    estimatedTotal: number;
+    managementUrl: string;
+  } | null>(null);
 
   const supabaseEnabled = isClient && isSupabaseConfigured();
 
-  const activeDateIso = selectedDateIso || (days[0]?.iso ?? "");
+  const activeDateIso = dateCleared ? "" : selectedDateIso || (days[0]?.iso ?? "");
   const todayIso = days[0]?.iso ?? "";
   const isTodaySelected = Boolean(todayIso && activeDateIso === todayIso);
   const currentKolkataMinutes = useMemo(
     () => (isClient ? getCurrentKolkataMinutes() : 0),
     [isClient]
   );
-  const activeDayOption = days.find((d) => d.iso === activeDateIso);
-  const activeDateLabel =
-    activeDayOption?.fullLabel ?? formatCustomDateLabel(activeDateIso);
-  const activeDayRateType = getDayRateTypeFromIso(activeDateIso);
-  const isWeekendSelected = activeDayRateType === "weekend";
+  const activeDayOption = activeDateIso
+    ? days.find((d) => d.iso === activeDateIso)
+    : undefined;
+  const activeDateLabel = !activeDateIso
+    ? "No Date Selected"
+    : activeDayOption?.fullLabel ?? formatCustomDateLabel(activeDateIso);
+  const activeDayRateType = activeDateIso
+    ? getDayRateTypeFromIso(activeDateIso)
+    : "weekday";
+  const isWeekendSelected = Boolean(
+    activeDateIso && activeDayRateType === "weekend"
+  );
 
   const selectedTurf =
     mergedTurfs.find((t) => t.id === selectedTurfId) ?? null;
@@ -296,8 +318,10 @@ export function BookingPageClient({
     };
   }, [selectedTurfId, activeDateIso, supabaseEnabled]);
 
-  const effectivePendingMinutes = selectedTurfId ? pendingMinutes : [];
-  const effectiveConfirmedMinutes = selectedTurfId ? confirmedMinutes : [];
+  const effectivePendingMinutes =
+    selectedTurfId && activeDateIso ? pendingMinutes : [];
+  const effectiveConfirmedMinutes =
+    selectedTurfId && activeDateIso ? confirmedMinutes : [];
 
   const quote = useMemo(() => {
     if (!selectedTurfId || !activeDateIso || selectedStartMinute === null) {
@@ -386,6 +410,7 @@ export function BookingPageClient({
     const items: string[] = [];
     if (isBookingSuspended) items.push("Online booking temporarily disabled");
     if (!selectedTurf) items.push("Choose Big Turf or Small Turf");
+    if (!activeDateIso) items.push("Select a match date");
     if (selectedStartMinute === null) items.push("Pick an available slot");
     if (!isNameValid) items.push("Enter your name");
     if (!isPhoneValid) items.push("Enter valid 10-digit mobile");
@@ -393,6 +418,7 @@ export function BookingPageClient({
   }, [
     isBookingSuspended,
     selectedTurf,
+    activeDateIso,
     selectedStartMinute,
     isNameValid,
     isPhoneValid,
@@ -436,9 +462,23 @@ export function BookingPageClient({
   };
 
   const handleTurfSelect = (turfId: TurfId) => {
+    if (selectedTurfId === turfId) {
+      setSelectedTurfId(null);
+      setSelectedStartMinute(null);
+      setPendingMinutes([]);
+      setConfirmedMinutes([]);
+      setSlotSyncError(null);
+      setDurationNotice(null);
+      setSubmitError(null);
+      return;
+    }
+
     const nextTurf = mergedTurfs.find((t) => t.id === turfId);
     setSelectedTurfId(turfId);
     setSelectedStartMinute(null);
+    setPendingMinutes([]);
+    setConfirmedMinutes([]);
+    setSlotSyncError(null);
     setDurationNotice(null);
     setSubmitError(null);
     if (
@@ -450,8 +490,20 @@ export function BookingPageClient({
   };
 
   const handleDateSelect = (dateIso: string) => {
+    setDateCleared(false);
     setSelectedDateIso(dateIso);
     setSelectedStartMinute(null);
+    setDurationNotice(null);
+    setSubmitError(null);
+  };
+
+  const handleClearDate = () => {
+    setDateCleared(true);
+    setSelectedDateIso("");
+    setSelectedStartMinute(null);
+    setPendingMinutes([]);
+    setConfirmedMinutes([]);
+    setSlotSyncError(null);
     setDurationNotice(null);
     setSubmitError(null);
   };
@@ -527,6 +579,7 @@ export function BookingPageClient({
     setSelectedStartMinute(null);
 
     // DB save succeeded with PENDING status -> build WhatsApp link & open
+    const startTimeFormatted = formatTime12FromMinutes(selectedStartMinute);
     const whatsappUrl = buildWhatsAppBookingRequestUrl({
       referenceId: result.referenceId,
       turfName: selectedTurf.name,
@@ -534,7 +587,7 @@ export function BookingPageClient({
       dateLabel: activeDateLabel,
       dayRateLabel: quote.dayRateLabel,
       timeBandLabel: quote.timeBandLabel,
-      startTime: formatTime12FromMinutes(selectedStartMinute),
+      startTime: startTimeFormatted,
       endTime: quote.endTimeFormatted,
       playingDurationLabel: quote.effectivePlayingLabel,
       customerName: customerName.trim(),
@@ -550,6 +603,17 @@ export function BookingPageClient({
 
     setGeneratedRefId(result.referenceId);
     setSavedWhatsAppUrl(whatsappUrl);
+    setCopiedManageUrl(false);
+    setSubmittedBooking({
+      referenceId: result.referenceId,
+      turfName: `${selectedTurf.name} (${selectedTurf.code === "TURF 1" ? "Turf 1" : "Turf 2"})`,
+      dateLabel: activeDateLabel,
+      startTime: startTimeFormatted,
+      endTime: quote.endTimeFormatted,
+      playingDurationLabel: quote.effectivePlayingLabel,
+      estimatedTotal: quote.estimatedTotal,
+      managementUrl: result.managementUrl ?? "",
+    });
     setShowHandoffModal(true);
 
     // Attempt to open WhatsApp directly (fallback link inside modal ensures iOS Safari works too)
@@ -922,7 +986,7 @@ export function BookingPageClient({
                               : "bg-[#0D0D0D] text-[#F5F5F5] border border-white/20 group-hover:border-[#D4FF3A] group-hover:text-[#D4FF3A]"
                           }`}
                         >
-                          {isSelected ? "Turf Selected" : "Select Turf"}
+                          {isSelected ? "Selected (Tap to Clear)" : "Select Turf"}
                         </span>
                       </div>
                     </div>
@@ -959,28 +1023,44 @@ export function BookingPageClient({
 
               {/* Date Picker Strip */}
               <div className="mt-6">
-                <div className="flex items-center justify-between mb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#F5F5F5]">
                     <Calendar className="h-4 w-4 text-[#D4FF3A]" />
-                    <span>Match Date — {activeDateLabel}</span>
+                    <span>
+                      Match Date —{" "}
+                      {activeDateIso ? activeDateLabel : "Not Selected"}
+                    </span>
                   </div>
 
-                  <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#262626] px-3 py-1.5 text-xs font-semibold text-[#D4FF3A] hover:border-[#D4FF3A] transition-colors">
-                    <Calendar className="h-3.5 w-3.5" />
-                    <span>Open Calendar</span>
-                    <input
-                      type="date"
-                      aria-label="Choose future match date"
-                      min={days[0]?.iso}
-                      value={activeDateIso}
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          handleDateSelect(e.target.value);
-                        }
-                      }}
-                      className="sr-only"
-                    />
-                  </label>
+                  <div className="flex items-center gap-2">
+                    {activeDateIso && (
+                      <button
+                        type="button"
+                        onClick={handleClearDate}
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#0D0D0D] px-3 py-1.5 text-xs font-semibold text-[#A3A3A3] hover:border-white/35 hover:text-[#F5F5F5] transition-colors"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>Clear Date</span>
+                      </button>
+                    )}
+
+                    <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#262626] px-3 py-1.5 text-xs font-semibold text-[#D4FF3A] hover:border-[#D4FF3A] transition-colors">
+                      <Calendar className="h-3.5 w-3.5" />
+                      <span>Open Calendar</span>
+                      <input
+                        type="date"
+                        aria-label="Choose future match date"
+                        min={days[0]?.iso}
+                        value={activeDateIso}
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            handleDateSelect(e.target.value);
+                          }
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
                 </div>
 
                 <div className="flex gap-2 overflow-x-auto pb-2">
@@ -1134,7 +1214,12 @@ export function BookingPageClient({
                 <div className="mb-4 flex items-center justify-between gap-3 rounded-lg bg-[#0D0D0D] px-3.5 py-2.5 border border-white/10 text-xs">
                   <div className="flex items-center gap-2 text-[#A3A3A3]">
                     <Database className="h-3.5 w-3.5 shrink-0 text-[#D4FF3A]" />
-                    {!selectedTurf ? (
+                    {!activeDateIso ? (
+                      <span className="text-[#D4FF3A]">
+                        Select a match date above to inspect live availability
+                        and rate tiers.
+                      </span>
+                    ) : !selectedTurf ? (
                       <span>
                         Select Big Turf or Small Turf above to check live
                         availability for {activeDateLabel}.
@@ -1174,6 +1259,17 @@ export function BookingPageClient({
                   </div>
                 </div>
 
+                {!activeDateIso ? (
+                  <div className="rounded-xl border border-dashed border-white/15 bg-[#0D0D0D] p-6 text-center">
+                    <p className="text-sm font-semibold text-[#F5F5F5]">
+                      No Match Date Selected
+                    </p>
+                    <p className="mt-1 text-xs text-[#A3A3A3]">
+                      Choose a date from the date strip or Open Calendar above
+                      to view available 30-minute starting slots.
+                    </p>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
                   {slotStartMinutes.map((slotMin) => {
                     const isSelected = selectedStartMinute === slotMin;
@@ -1276,8 +1372,8 @@ export function BookingPageClient({
                       subStyle = "text-amber-300/75";
                     } else if (isSelected) {
                       badge = matchedBonusOffer
-                        ? "Selected • 2 Hrs Play"
-                        : "Selected";
+                        ? "Selected • 2 Hrs (Tap Clear)"
+                        : "Selected (Tap Clear)";
                       buttonStyle =
                         "bg-[#D4FF3A] text-[#111111] font-bold border border-[#D4FF3A]";
                       subStyle = "text-[#111111] font-bold";
@@ -1299,7 +1395,11 @@ export function BookingPageClient({
                         type="button"
                         disabled={disabled}
                         onClick={() => {
-                          setSelectedStartMinute(slotMin);
+                          if (selectedStartMinute === slotMin) {
+                            setSelectedStartMinute(null);
+                          } else {
+                            setSelectedStartMinute(slotMin);
+                          }
                           setDurationNotice(null);
                           setSubmitError(null);
                         }}
@@ -1317,6 +1417,7 @@ export function BookingPageClient({
                     );
                   })}
                 </div>
+                )}
 
                 {/* Clear Start -> End Time Range Display */}
                 <div className="mt-5 rounded-xl border border-[#D4FF3A]/35 bg-[#0D0D0D] p-4 sm:p-5">
@@ -1656,14 +1757,16 @@ export function BookingPageClient({
                 <div className="flex justify-between gap-4 text-[#A3A3A3]">
                   <dt>Selected Date</dt>
                   <dd className="font-semibold text-[#F5F5F5] text-right">
-                    {activeDateLabel}
+                    {activeDateIso ? activeDateLabel : "Select date"}
                   </dd>
                 </div>
 
                 <div className="flex justify-between gap-4 text-[#A3A3A3]">
                   <dt>Rate Tier</dt>
                   <dd className="font-semibold text-[#F5F5F5] text-right">
-                    {isWeekendSelected
+                    {!activeDateIso
+                      ? "—"
+                      : isWeekendSelected
                       ? "Weekend (Sat–Sun)"
                       : "Weekday (Mon–Fri)"}
                   </dd>
@@ -1701,7 +1804,7 @@ export function BookingPageClient({
                   <dd className="font-semibold text-[#F5F5F5] tabular-nums text-right">
                     {quote
                       ? `₹${quote.hourlyRate}/hour`
-                      : selectedTurf
+                      : selectedTurf && activeDateIso
                       ? `₹${
                           isWeekendSelected
                             ? selectedTurf.weekendRate
@@ -1789,6 +1892,39 @@ export function BookingPageClient({
                 </p>
               </div>
             </div>
+
+            {submittedBooking && (
+              <div className="rounded-xl border border-[#D4FF3A]/45 bg-[#141414] p-5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold uppercase tracking-wider text-[#D4FF3A]">
+                    Last Submitted Request
+                  </span>
+                  <span className="rounded bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-300 border border-amber-400/30">
+                    Pending
+                  </span>
+                </div>
+                <p className="mt-2 font-mono text-sm font-bold text-[#F5F5F5]">
+                  #{submittedBooking.referenceId}
+                </p>
+                <p className="mt-1 text-[#A3A3A3]">
+                  {submittedBooking.turfName} • {submittedBooking.dateLabel}
+                </p>
+                <p className="mt-0.5 text-[#F5F5F5] font-semibold">
+                  {submittedBooking.startTime} — {submittedBooking.endTime} (
+                  {submittedBooking.playingDurationLabel}) • ₹
+                  {submittedBooking.estimatedTotal}
+                </p>
+                {submittedBooking.managementUrl && (
+                  <Link
+                    href={submittedBooking.managementUrl}
+                    className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D4FF3A] px-3 py-2.5 text-xs font-extrabold uppercase tracking-wider text-[#111111] hover:bg-[#C0EB28]"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>Manage My Booking</span>
+                  </Link>
+                )}
+              </div>
+            )}
 
             <div className="rounded-xl border border-white/12 bg-[#262626] p-5 text-xs text-[#A3A3A3]">
               <span className="font-bold uppercase tracking-wider text-[#F5F5F5] block mb-1.5">
@@ -1939,26 +2075,85 @@ export function BookingPageClient({
                 Booking Reference: #{generatedRefId}
               </p>
 
-              <div className="mt-4 rounded-lg bg-[#0D0D0D] p-4 text-xs text-[#A3A3A3] text-left space-y-2 border border-white/10">
+              {submittedBooking && (
+                <div className="mt-4 rounded-lg border border-white/12 bg-[#0D0D0D] p-3.5 text-left text-xs space-y-1.5">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A3A3A3]">Turf</span>
+                    <span className="font-semibold text-[#F5F5F5]">
+                      {submittedBooking.turfName}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A3A3A3]">Date</span>
+                    <span className="font-semibold text-[#F5F5F5]">
+                      {submittedBooking.dateLabel}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A3A3A3]">Time &amp; Duration</span>
+                    <span className="font-semibold text-[#F5F5F5] tabular-nums">
+                      {submittedBooking.startTime} — {submittedBooking.endTime} (
+                      {submittedBooking.playingDurationLabel})
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A3A3A3]">Estimated Price</span>
+                    <span className="font-bold text-[#D4FF3A] tabular-nums">
+                      ₹{submittedBooking.estimatedTotal}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-3 rounded-lg bg-[#0D0D0D] p-4 text-xs text-[#A3A3A3] text-left space-y-2 border border-white/10">
                 <p className="font-semibold text-[#F5F5F5]">
                   Your booking is NOT confirmed yet:
                 </p>
                 <p>
-                  1. Your request (#{generatedRefId}) has been saved in our
-                  queue with status <strong>PENDING</strong> and temporarily
-                  holds this slot range.
+                  1. Your request (#{generatedRefId}) is saved with status{" "}
+                  <strong>PENDING</strong> and temporarily holds this slot
+                  range.
                 </p>
                 <p>
                   2. In the opened WhatsApp window, tap <strong>Send</strong>{" "}
                   to notify our desk manually.
                 </p>
                 <p>
-                  3. Nexgen Admin will verify the schedule and confirm your
-                  booking.
+                  3. Save your private <strong>Manage My Booking</strong> link
+                  below to check status, cancel, or request an extension later.
                 </p>
               </div>
 
-              <div className="mt-5 flex flex-col gap-2.5">
+              <div className="mt-4 flex flex-col gap-2.5">
+                {submittedBooking?.managementUrl && (
+                  <div className="flex gap-2">
+                    <Link
+                      href={submittedBooking.managementUrl}
+                      className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-[#D4FF3A] bg-[#0D0D0D] py-3 px-3 text-xs font-bold uppercase tracking-wider text-[#D4FF3A] hover:bg-[#D4FF3A] hover:text-[#111111] transition-colors"
+                    >
+                      <KeyRound className="h-4 w-4" />
+                      <span>Manage My Booking</span>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const fullUrl = `${window.location.origin}${submittedBooking.managementUrl}`;
+                          await navigator.clipboard.writeText(fullUrl);
+                          setCopiedManageUrl(true);
+                        } catch {
+                          setCopiedManageUrl(false);
+                        }
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/15 bg-[#0D0D0D] px-3 text-xs font-semibold text-[#F5F5F5] hover:border-[#D4FF3A]"
+                      title="Copy Manage My Booking link"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>{copiedManageUrl ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+                )}
+
                 {savedWhatsAppUrl && (
                   <a
                     href={savedWhatsAppUrl}
