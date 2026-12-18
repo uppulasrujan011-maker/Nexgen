@@ -10,6 +10,7 @@ import {
   Check,
   Clock,
   Copy,
+  CreditCard,
   Database,
   ExternalLink,
   Info,
@@ -17,6 +18,7 @@ import {
   MapPin,
   MessageCircle,
   Phone,
+  ShieldCheck,
   Sparkles,
   Sun,
   User,
@@ -210,7 +212,9 @@ export function BookingPageClient({
     null
   );
 
-  // Live active 30-minute slot locks from shared database (pending + confirmed)
+  // Live active 30-minute slot locks from shared database (reserved + pending + confirmed)
+  const [reservedMinutes, setReservedMinutes] = useState<number[]>([]);
+  const [blockedMinutes, setBlockedMinutes] = useState<number[]>([]);
   const [pendingMinutes, setPendingMinutes] = useState<number[]>([]);
   const [confirmedMinutes, setConfirmedMinutes] = useState<number[]>([]);
   const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
@@ -218,6 +222,7 @@ export function BookingPageClient({
   const [durationNotice, setDurationNotice] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [isReleasingHold, setIsReleasingHold] = useState<boolean>(false);
 
   // Customer details + Honeypot spam trap
   const [customerName, setCustomerName] = useState<string>("");
@@ -230,11 +235,12 @@ export function BookingPageClient({
     phone: boolean;
   }>({ name: false, phone: false });
 
-  // Saved Pending Handoff Modal & Manage My Booking persistence
+  // Saved 10-Min Reservation & Payment Prep Modal + Manage My Booking persistence
   const [showHandoffModal, setShowHandoffModal] = useState<boolean>(false);
   const [generatedRefId, setGeneratedRefId] = useState<string>("");
   const [savedWhatsAppUrl, setSavedWhatsAppUrl] = useState<string>("");
   const [copiedManageUrl, setCopiedManageUrl] = useState<boolean>(false);
+  const [reservationRemainingSec, setReservationRemainingSec] = useState<number | null>(null);
   const [submittedBooking, setSubmittedBooking] = useState<{
     referenceId: string;
     turfName: string;
@@ -243,6 +249,12 @@ export function BookingPageClient({
     endTime: string;
     playingDurationLabel: string;
     estimatedTotal: number;
+    advancePercent: number;
+    advanceAmount: number;
+    remainingAmount: number;
+    reservationExpiresAt: string | null;
+    status: string;
+    managementToken: string;
     managementUrl: string;
   } | null>(null);
 
@@ -304,9 +316,13 @@ export function BookingPageClient({
       setLoadingSlots(false);
       if (res.error) {
         setSlotSyncError(res.error);
+        setReservedMinutes([]);
+        setBlockedMinutes([]);
         setPendingMinutes([]);
         setConfirmedMinutes([]);
       } else {
+        setReservedMinutes(res.reservedMinutes);
+        setBlockedMinutes(res.blockedMinutes);
         setPendingMinutes(res.pendingMinutes);
         setConfirmedMinutes(res.confirmedMinutes);
       }
@@ -318,6 +334,48 @@ export function BookingPageClient({
     };
   }, [selectedTurfId, activeDateIso, supabaseEnabled]);
 
+  useEffect(() => {
+    const expiresIso = submittedBooking?.reservationExpiresAt;
+    if (!expiresIso || submittedBooking?.status !== "reserved") {
+      return;
+    }
+
+    const updateTick = () => {
+      const diffSec = Math.max(
+        0,
+        Math.ceil((Date.parse(expiresIso) - Date.now()) / 1000)
+      );
+      setReservationRemainingSec(diffSec);
+      if (diffSec === 0 && selectedTurfId && activeDateIso && supabaseEnabled) {
+        fetchSlotAvailability(selectedTurfId, activeDateIso).then((res) => {
+          if (!res.error) {
+            setReservedMinutes(res.reservedMinutes);
+            setBlockedMinutes(res.blockedMinutes);
+            setPendingMinutes(res.pendingMinutes);
+            setConfirmedMinutes(res.confirmedMinutes);
+          }
+        });
+      }
+    };
+
+    const raf = requestAnimationFrame(updateTick);
+    const interval = setInterval(updateTick, 1000);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearInterval(interval);
+    };
+  }, [
+    submittedBooking?.reservationExpiresAt,
+    submittedBooking?.status,
+    selectedTurfId,
+    activeDateIso,
+    supabaseEnabled,
+  ]);
+
+  const effectiveReservedMinutes =
+    selectedTurfId && activeDateIso ? reservedMinutes : [];
+  const effectiveBlockedMinutes =
+    selectedTurfId && activeDateIso ? blockedMinutes : [];
   const effectivePendingMinutes =
     selectedTurfId && activeDateIso ? pendingMinutes : [];
   const effectiveConfirmedMinutes =
@@ -465,6 +523,8 @@ export function BookingPageClient({
     if (selectedTurfId === turfId) {
       setSelectedTurfId(null);
       setSelectedStartMinute(null);
+      setReservedMinutes([]);
+      setBlockedMinutes([]);
       setPendingMinutes([]);
       setConfirmedMinutes([]);
       setSlotSyncError(null);
@@ -476,6 +536,8 @@ export function BookingPageClient({
     const nextTurf = mergedTurfs.find((t) => t.id === turfId);
     setSelectedTurfId(turfId);
     setSelectedStartMinute(null);
+    setReservedMinutes([]);
+    setBlockedMinutes([]);
     setPendingMinutes([]);
     setConfirmedMinutes([]);
     setSlotSyncError(null);
@@ -501,6 +563,8 @@ export function BookingPageClient({
     setDateCleared(true);
     setSelectedDateIso("");
     setSelectedStartMinute(null);
+    setReservedMinutes([]);
+    setBlockedMinutes([]);
     setPendingMinutes([]);
     setConfirmedMinutes([]);
     setSlotSyncError(null);
@@ -508,13 +572,6 @@ export function BookingPageClient({
     setSubmitError(null);
   };
 
-  /**
-   * Required workflow:
-   * 1. Validate inputs
-   * 2. Save PENDING request to Supabase via POST /api/bookings
-   * 3. ONLY IF DB save succeeds -> build WhatsApp URL with reference ID, open WhatsApp, show pending instructions
-   * 4. If DB save fails -> show clear error and never open WhatsApp or show false success
-   */
   const handleRequestBooking = async () => {
     setTouchedFields({ name: true, phone: true });
     setSubmitError(null);
@@ -555,13 +612,15 @@ export function BookingPageClient({
     if (!result.ok || !result.referenceId) {
       setSubmitError(
         result.error ||
-          "Could not save your booking request. Please try again or call Nexgen."
+          "Could not reserve your booking slot. Please try again or call Nexgen."
       );
       if (result.conflict) {
         const refreshed = await fetchSlotAvailability(
           selectedTurf.id,
           activeDateIso
         );
+        setReservedMinutes(refreshed.reservedMinutes);
+        setBlockedMinutes(refreshed.blockedMinutes);
         setPendingMinutes(refreshed.pendingMinutes);
         setConfirmedMinutes(refreshed.confirmedMinutes);
         setSelectedStartMinute(null);
@@ -569,16 +628,17 @@ export function BookingPageClient({
       return;
     }
 
-    // DB save succeeded with PENDING status & temporarily locked slots -> refresh availability & open WhatsApp
+    // DB save succeeded with 10-min temporary hold (`reserved`) -> refresh availability & open payment-prep modal
     const refreshedAfterSave = await fetchSlotAvailability(
       selectedTurf.id,
       activeDateIso
     );
+    setReservedMinutes(refreshedAfterSave.reservedMinutes);
+    setBlockedMinutes(refreshedAfterSave.blockedMinutes);
     setPendingMinutes(refreshedAfterSave.pendingMinutes);
     setConfirmedMinutes(refreshedAfterSave.confirmedMinutes);
     setSelectedStartMinute(null);
 
-    // DB save succeeded with PENDING status -> build WhatsApp link & open
     const startTimeFormatted = formatTime12FromMinutes(selectedStartMinute);
     const whatsappUrl = buildWhatsAppBookingRequestUrl({
       referenceId: result.referenceId,
@@ -601,23 +661,75 @@ export function BookingPageClient({
       targetWhatsappNumber: settings.whatsappNumber,
     });
 
+    const serverBooking = result.booking;
     setGeneratedRefId(result.referenceId);
     setSavedWhatsAppUrl(whatsappUrl);
     setCopiedManageUrl(false);
+    setReservationRemainingSec(600);
     setSubmittedBooking({
       referenceId: result.referenceId,
-      turfName: `${selectedTurf.name} (${selectedTurf.code === "TURF 1" ? "Turf 1" : "Turf 2"})`,
+      turfName:
+        serverBooking?.turfName ||
+        `${selectedTurf.name} (${selectedTurf.code === "TURF 1" ? "Turf 1" : "Turf 2"})`,
       dateLabel: activeDateLabel,
-      startTime: startTimeFormatted,
-      endTime: quote.endTimeFormatted,
-      playingDurationLabel: quote.effectivePlayingLabel,
-      estimatedTotal: quote.estimatedTotal,
+      startTime: serverBooking?.startTime || startTimeFormatted,
+      endTime: serverBooking?.endTime || quote.endTimeFormatted,
+      playingDurationLabel:
+        serverBooking?.playingDurationLabel || quote.effectivePlayingLabel,
+      estimatedTotal: Number(
+        serverBooking?.estimatedTotal ?? quote.estimatedTotal
+      ),
+      advancePercent: Number(
+        serverBooking?.advancePercent ?? quote.advancePercent
+      ),
+      advanceAmount: Number(
+        serverBooking?.advanceAmount ?? quote.advanceAmount
+      ),
+      remainingAmount: Number(
+        serverBooking?.remainingAmount ?? quote.remainingAmount
+      ),
+      reservationExpiresAt: serverBooking?.reservationExpiresAt ?? null,
+      status: serverBooking?.status || "reserved",
+      managementToken: result.managementToken ?? "",
       managementUrl: result.managementUrl ?? "",
     });
     setShowHandoffModal(true);
+  };
 
-    // Attempt to open WhatsApp directly (fallback link inside modal ensures iOS Safari works too)
-    window.open(whatsappUrl, "_blank", "noopener,noreferrer");
+  const handleReleaseReservationHold = async () => {
+    if (!submittedBooking?.managementToken) return;
+    setIsReleasingHold(true);
+    try {
+      const res = await fetch(
+        `/api/bookings/manage/${submittedBooking.managementToken}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "cancel_pending",
+            reason: "Released temporary reservation hold before payment",
+          }),
+        }
+      );
+      if (res.ok) {
+        setSubmittedBooking((prev) =>
+          prev ? { ...prev, status: "cancelled", reservationExpiresAt: null } : null
+        );
+        setShowHandoffModal(false);
+        if (selectedTurfId && activeDateIso && supabaseEnabled) {
+          const refreshed = await fetchSlotAvailability(
+            selectedTurfId,
+            activeDateIso
+          );
+          setReservedMinutes(refreshed.reservedMinutes);
+          setBlockedMinutes(refreshed.blockedMinutes);
+          setPendingMinutes(refreshed.pendingMinutes);
+          setConfirmedMinutes(refreshed.confirmedMinutes);
+        }
+      }
+    } finally {
+      setIsReleasingHold(false);
+    }
   };
 
   return (
@@ -1248,11 +1360,12 @@ export function BookingPageClient({
                         </strong>{" "}
                         on {activeDateLabel} •{" "}
                         <strong className="text-amber-300">
-                          {effectivePendingMinutes.length} pending 30-min slot(s)
+                          {effectivePendingMinutes.length} held 30-min slot(s)
                         </strong>{" "}
                         •{" "}
                         <strong className="text-[#F5F5F5]">
-                          {effectiveConfirmedMinutes.length} booked 30-min slot(s)
+                          {effectiveConfirmedMinutes.length} booked / blocked
+                          30-min slot(s)
                         </strong>
                       </span>
                     )}
@@ -1340,33 +1453,45 @@ export function BookingPageClient({
                       "bg-[#262626] text-[#F5F5F5] border border-white/12 hover:border-[#D4FF3A]/70";
                     let subStyle = "text-[#A3A3A3]";
 
+                    const isStartAdminBlocked =
+                      effectiveBlockedMinutes.includes(slotMin);
+                    const isStartTempReserved =
+                      effectiveReservedMinutes.includes(slotMin);
+
                     if (isMaintenance) {
-                      badge = "Maintenance";
+                      badge = "Unavailable";
                       buttonStyle =
                         "bg-white/5 text-white/30 border border-white/5 cursor-not-allowed";
                       subStyle = "text-white/30";
+                    } else if (isStartAdminBlocked) {
+                      badge = "Unavailable";
+                      buttonStyle =
+                        "bg-white/5 text-white/30 border border-white/10 cursor-not-allowed";
+                      subStyle = "text-white/35";
                     } else if (conflict.isStartConfirmed) {
                       badge = "Booked";
                       buttonStyle =
                         "bg-[#1A1A1A] text-white/35 border border-white/10 cursor-not-allowed line-through";
                       subStyle = "text-white/35";
                     } else if (conflict.isStartPending) {
-                      badge = "Pending";
+                      badge = isStartTempReserved
+                        ? "Unavailable (Held)"
+                        : "Unavailable (Pending)";
                       buttonStyle =
                         "bg-amber-400/10 text-amber-200/70 border border-amber-400/30 cursor-not-allowed";
                       subStyle = "text-amber-300/80";
                     } else if (isPastSlotToday || exceedsClosing) {
-                      badge = "Closed";
+                      badge = "Unavailable";
                       buttonStyle =
                         "bg-white/5 text-white/25 border border-white/5 cursor-not-allowed";
                       subStyle = "text-white/30";
                     } else if (conflict.overlapsConfirmed) {
-                      badge = "Booked (Overlap)";
+                      badge = "Unavailable";
                       buttonStyle =
                         "bg-[#1A1A1A] text-white/30 border border-white/10 cursor-not-allowed";
                       subStyle = "text-white/35";
                     } else if (conflict.overlapsPending) {
-                      badge = "Pending (Overlap)";
+                      badge = "Unavailable (Overlap)";
                       buttonStyle =
                         "bg-amber-400/10 text-amber-200/65 border border-amber-400/25 cursor-not-allowed";
                       subStyle = "text-amber-300/75";
@@ -1467,9 +1592,9 @@ export function BookingPageClient({
                 <div className="mt-4 flex items-start gap-2.5 rounded-lg bg-[#0D0D0D] p-3.5 text-xs text-[#A3A3A3] border border-white/10">
                   <Info className="h-4 w-4 text-[#D4FF3A] shrink-0 mt-0.5" />
                   <span>
-                    Pending requests temporarily hold all hours in the selected
-                    range while Nexgen Admin reviews them. If rejected or
-                    cancelled, the range is released back to Available.
+                    Available slots can be held temporarily for 10 minutes
+                    while completing the 10% online advance payment. Booked,
+                    offline-booked, and admin-blocked slots remain unavailable.
                   </span>
                 </div>
               </div>
@@ -1482,8 +1607,8 @@ export function BookingPageClient({
                   03 — WHO&apos;S PLAYING?
                 </h2>
                 <p className="text-xs text-[#A3A3A3] mt-0.5">
-                  Enter captain details. Your request is saved to the booking
-                  queue before opening WhatsApp.
+                  Enter captain details. Your slot is reserved for 10 minutes
+                  for payment verification — no manual admin approval needed.
                 </p>
               </div>
 
@@ -1839,18 +1964,37 @@ export function BookingPageClient({
                   </div>
                 )}
 
-                <div className="border-t border-white/12 pt-4 flex items-baseline justify-between gap-4">
-                  <div>
-                    <span className="font-bold text-base text-[#F5F5F5] block">
-                      Estimated Total
-                    </span>
-                    <span className="text-[11px] text-[#A3A3A3] block">
-                      Status starts PENDING until admin confirms
+                <div className="border-t border-white/12 pt-4 space-y-2">
+                  <div className="flex items-baseline justify-between gap-4">
+                    <div>
+                      <span className="font-bold text-base text-[#F5F5F5] block">
+                        Total Booking Amount
+                      </span>
+                      <span className="text-[11px] text-[#A3A3A3] block">
+                        Held for 10 mins upon proceeding to payment
+                      </span>
+                    </div>
+                    <span className="font-display text-3xl sm:text-4xl font-extrabold text-[#D4FF3A] tabular-nums text-right">
+                      {quote ? `₹${quote.estimatedTotal}` : "₹0"}
                     </span>
                   </div>
-                  <span className="font-display text-3xl sm:text-4xl font-extrabold text-[#D4FF3A] tabular-nums text-right">
-                    {quote ? `₹${quote.estimatedTotal}` : "₹0"}
-                  </span>
+
+                  {quote && (
+                    <div className="rounded-lg border border-white/10 bg-[#0D0D0D] p-3 text-xs space-y-1.5">
+                      <div className="flex justify-between text-[#F5F5F5]">
+                        <span>10% Online Advance (Razorpay Prep)</span>
+                        <span className="font-bold text-[#D4FF3A] tabular-nums">
+                          ₹{quote.advanceAmount}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-[#A3A3A3]">
+                        <span>90% Remaining (Pay at Venue)</span>
+                        <span className="font-semibold text-[#F5F5F5] tabular-nums">
+                          ₹{quote.remainingAmount}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </dl>
 
@@ -1872,11 +2016,13 @@ export function BookingPageClient({
                       : "bg-[#0D0D0D] text-white/40 border border-white/12 cursor-not-allowed"
                   }`}
                 >
-                  <MessageCircle className="h-4 w-4" />
+                  <CreditCard className="h-4 w-4" />
                   <span>
                     {isSubmitting
-                      ? "SAVING REQUEST..."
-                      : "REQUEST BOOKING VIA WHATSAPP"}
+                      ? "RESERVING 10-MIN HOLD..."
+                      : quote
+                      ? `RESERVE & PAY ₹${quote.advanceAmount} (10%)`
+                      : "RESERVE & PROCEED TO PAYMENT"}
                   </span>
                 </button>
 
@@ -1887,8 +2033,8 @@ export function BookingPageClient({
                 )}
 
                 <p className="mt-3 text-center text-[11px] text-[#A3A3A3] leading-relaxed">
-                  Saves your PENDING request first, then opens WhatsApp so you can
-                  send it manually. Confirmed only after admin approval.
+                  Holds slots for 10 minutes awaiting Razorpay 10% advance
+                  verification. Remaining 90% is payable at the turf desk.
                 </p>
               </div>
             </div>
@@ -1897,10 +2043,13 @@ export function BookingPageClient({
               <div className="rounded-xl border border-[#D4FF3A]/45 bg-[#141414] p-5 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-bold uppercase tracking-wider text-[#D4FF3A]">
-                    Last Submitted Request
+                    Active Slot Reservation
                   </span>
                   <span className="rounded bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-300 border border-amber-400/30">
-                    Pending
+                    {submittedBooking.status === "reserved" &&
+                    reservationRemainingSec !== null
+                      ? `Hold ${Math.floor(reservationRemainingSec / 60)}:${String(reservationRemainingSec % 60).padStart(2, "0")}`
+                      : submittedBooking.status.toUpperCase()}
                   </span>
                 </div>
                 <p className="mt-2 font-mono text-sm font-bold text-[#F5F5F5]">
@@ -1911,8 +2060,12 @@ export function BookingPageClient({
                 </p>
                 <p className="mt-0.5 text-[#F5F5F5] font-semibold">
                   {submittedBooking.startTime} — {submittedBooking.endTime} (
-                  {submittedBooking.playingDurationLabel}) • ₹
+                  {submittedBooking.playingDurationLabel}) • Total ₹
                   {submittedBooking.estimatedTotal}
+                </p>
+                <p className="mt-1 text-[11px] text-[#A3A3A3]">
+                  10% Advance: <strong className="text-[#D4FF3A]">₹{submittedBooking.advanceAmount}</strong> • Venue Balance:{" "}
+                  <strong className="text-[#F5F5F5]">₹{submittedBooking.remainingAmount}</strong>
                 </p>
                 {submittedBooking.managementUrl && (
                   <Link
@@ -1983,11 +2136,11 @@ export function BookingPageClient({
                 2
               </span>
               <h3 className="font-display text-lg font-bold uppercase text-[#F5F5F5]">
-                Save &amp; Hold Slot (Pending)
+                10-Minute Slot Hold
               </h3>
               <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
-                Clicking request saves your booking with a unique reference,
-                sets status PENDING, and temporarily holds that time range.
+                Proceeding reserves your selected 30-minute slot blocks for 10
+                minutes so another player cannot take them during checkout.
               </p>
             </div>
 
@@ -1996,11 +2149,11 @@ export function BookingPageClient({
                 3
               </span>
               <h3 className="font-display text-lg font-bold uppercase text-[#F5F5F5]">
-                Send via WhatsApp
+                Pay 10% Advance Online
               </h3>
               <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
-                WhatsApp opens with your reference ID and details prefilled —
-                press Send manually.
+                10% of the total turf amount is paid online via Razorpay (pending
+                gateway setup); the remaining 90% is payable at the venue.
               </p>
             </div>
 
@@ -2009,11 +2162,11 @@ export function BookingPageClient({
                 4
               </span>
               <h3 className="font-display text-lg font-bold uppercase text-[#F5F5F5]">
-                Admin Approves Slot
+                Auto-Confirmed Instantly
               </h3>
               <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
-                Your booking becomes CONFIRMED only after Nexgen Admin approves it
-                and locks the turf slot.
+                Once payment is verified by the server, your booking changes to
+                Confirmed automatically with no manual approval delay.
               </p>
             </div>
           </div>
@@ -2058,18 +2211,20 @@ export function BookingPageClient({
           </div>
         </section>
 
-        {/* Saved PENDING Request Handoff Modal */}
+        {/* Temporary 10-Minute Slot Reservation & Payment Prep Modal */}
         {showHandoffModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
             <div className="max-w-md w-full rounded-xl border border-[#D4FF3A]/45 bg-[#262626] p-6 shadow-2xl text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/40">
-                <Clock className="h-6 w-6" />
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#D4FF3A]/15 text-[#D4FF3A] border border-[#D4FF3A]/40">
+                <ShieldCheck className="h-6 w-6" />
               </div>
-              <span className="mt-3 inline-block rounded bg-amber-400/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300 border border-amber-400/30">
-                STATUS: PENDING ADMIN APPROVAL
+              <span className="mt-3 inline-block rounded bg-amber-400/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300 border border-amber-400/30 tabular-nums">
+                {reservationRemainingSec !== null && reservationRemainingSec > 0
+                  ? `10-MIN HOLD ACTIVE • ${Math.floor(reservationRemainingSec / 60)}:${String(reservationRemainingSec % 60).padStart(2, "0")}`
+                  : "RESERVATION HOLD EXPIRED"}
               </span>
               <h3 className="mt-2 font-display text-2xl font-extrabold uppercase text-[#F5F5F5]">
-                Request Saved — Awaiting Confirmation
+                Slot Reserved — Payment Prep
               </h3>
               <p className="mt-1 text-xs font-mono text-[#D4FF3A]">
                 Booking Reference: #{generatedRefId}
@@ -2096,31 +2251,45 @@ export function BookingPageClient({
                       {submittedBooking.playingDurationLabel})
                     </span>
                   </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-[#A3A3A3]">Estimated Price</span>
-                    <span className="font-bold text-[#D4FF3A] tabular-nums">
+                  <div className="flex justify-between gap-2 border-t border-white/10 pt-1.5">
+                    <span className="text-[#A3A3A3]">Total Booking Amount</span>
+                    <span className="font-bold text-[#F5F5F5] tabular-nums">
                       ₹{submittedBooking.estimatedTotal}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A3A3A3]">
+                      10% Online Advance (Due Now)
+                    </span>
+                    <span className="font-bold text-[#D4FF3A] tabular-nums">
+                      ₹{submittedBooking.advanceAmount}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#A3A3A3]">
+                      90% Remaining (Pay at Venue)
+                    </span>
+                    <span className="font-semibold text-[#F5F5F5] tabular-nums">
+                      ₹{submittedBooking.remainingAmount}
                     </span>
                   </div>
                 </div>
               )}
 
-              <div className="mt-3 rounded-lg bg-[#0D0D0D] p-4 text-xs text-[#A3A3A3] text-left space-y-2 border border-white/10">
-                <p className="font-semibold text-[#F5F5F5]">
-                  Your booking is NOT confirmed yet:
+              <div className="mt-3 rounded-lg bg-[#0D0D0D] p-4 text-xs text-[#A3A3A3] text-left space-y-2 border border-amber-400/30">
+                <p className="font-semibold text-amber-300">
+                  Razorpay Checkout Pending Merchant Credentials:
                 </p>
                 <p>
-                  1. Your request (#{generatedRefId}) is saved with status{" "}
-                  <strong>PENDING</strong> and temporarily holds this slot
-                  range.
+                  Your slot range is temporarily locked for{" "}
+                  <strong>10 minutes</strong> while preparing payment. Online
+                  payment gateway credentials have not been configured yet, so{" "}
+                  <strong>this booking is NOT confirmed</strong> until verified
+                  payment is integrated and processed.
                 </p>
                 <p>
-                  2. In the opened WhatsApp window, tap <strong>Send</strong>{" "}
-                  to notify our desk manually.
-                </p>
-                <p>
-                  3. Save your private <strong>Manage My Booking</strong> link
-                  below to check status, cancel, or request an extension later.
+                  If unpaid after 10 minutes, the reservation expires
+                  automatically and releases the slots.
                 </p>
               </div>
 
@@ -2129,7 +2298,7 @@ export function BookingPageClient({
                   <div className="flex gap-2">
                     <Link
                       href={submittedBooking.managementUrl}
-                      className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-[#D4FF3A] bg-[#0D0D0D] py-3 px-3 text-xs font-bold uppercase tracking-wider text-[#D4FF3A] hover:bg-[#D4FF3A] hover:text-[#111111] transition-colors"
+                      className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#D4FF3A] py-3 px-3 text-xs font-extrabold uppercase tracking-wider text-[#111111] hover:bg-[#C0EB28] transition-colors"
                     >
                       <KeyRound className="h-4 w-4" />
                       <span>Manage My Booking</span>
@@ -2154,17 +2323,31 @@ export function BookingPageClient({
                   </div>
                 )}
 
+                {submittedBooking?.status === "reserved" && (
+                  <button
+                    type="button"
+                    disabled={isReleasingHold}
+                    onClick={handleReleaseReservationHold}
+                    className="w-full rounded-lg border border-red-400/35 bg-red-500/10 py-2.5 text-xs font-bold uppercase tracking-wider text-red-200 hover:bg-red-500/20 disabled:opacity-40"
+                  >
+                    {isReleasingHold
+                      ? "RELEASING SLOTS..."
+                      : "Cancel Hold & Release Slots"}
+                  </button>
+                )}
+
                 {savedWhatsAppUrl && (
                   <a
                     href={savedWhatsAppUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D4FF3A] py-3 text-xs font-bold uppercase tracking-wider text-[#111111] hover:bg-[#C0EB28]"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-[#0D0D0D] py-2.5 text-xs font-semibold uppercase tracking-wider text-[#A3A3A3] hover:border-[#D4FF3A] hover:text-[#D4FF3A]"
                   >
                     <MessageCircle className="h-4 w-4" />
-                    <span>Open WhatsApp Chat</span>
+                    <span>Contact Venue on WhatsApp</span>
                   </a>
                 )}
+
                 <button
                   type="button"
                   onClick={() => setShowHandoffModal(false)}
@@ -2217,8 +2400,14 @@ export function BookingPageClient({
                 : "bg-[#262626] text-white/40 border border-white/12 cursor-not-allowed"
             }`}
           >
-            <MessageCircle className="h-4 w-4" />
-            <span>{isSubmitting ? "Saving..." : "Request Booking"}</span>
+            <CreditCard className="h-4 w-4" />
+            <span>
+              {isSubmitting
+                ? "Reserving..."
+                : quote
+                ? `Pay ₹${quote.advanceAmount}`
+                : "Proceed"}
+            </span>
           </button>
         </div>
       </div>

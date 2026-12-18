@@ -1,7 +1,9 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type {
+  BookingSourceType,
   BookingWorkflowStatus,
   ExtensionRequestStatus,
+  PaymentStatusType,
   TurfId,
 } from "@/types/domain";
 
@@ -29,6 +31,16 @@ export interface BookingRecord {
   hourly_rate: number | null;
   applied_offer: string | null;
   estimated_total: number | null;
+  booking_source?: BookingSourceType;
+  payment_gateway?: string;
+  payment_status?: PaymentStatusType;
+  payment_reference?: string | null;
+  payment_order_id?: string | null;
+  advance_percent?: number;
+  advance_amount?: number;
+  remaining_amount?: number;
+  payment_verified_at?: string | null;
+  reservation_expires_at?: string | null;
   status: BookingStatus;
   cancellation_reason?: string | null;
   cancellation_requested_at?: string | null;
@@ -49,11 +61,16 @@ export interface BookingRecord {
 export interface ActiveSlotHourRow {
   slot_hour: number;
   slot_minute?: number | null;
-  status: "pending" | "confirmed";
+  status: "reserved" | "pending" | "confirmed";
+  expires_at?: string | null;
+  block_kind?: string | null;
 }
 
 export interface SlotAvailabilityResult {
   configured: boolean;
+  reservedMinutes: number[];
+  blockedMinutes: number[];
+  bookedMinutes: number[];
   pendingMinutes: number[];
   confirmedMinutes: number[];
   pendingHours: number[];
@@ -87,6 +104,12 @@ export interface SubmitBookingResponse {
     endTime: string;
     playingDurationLabel: string;
     estimatedTotal: number;
+    advancePercent: number;
+    advanceAmount: number;
+    remainingAmount: number;
+    paymentStatus: PaymentStatusType;
+    paymentGateway: string;
+    reservationExpiresAt: string | null;
     status: BookingStatus;
   };
   error?: string;
@@ -132,6 +155,9 @@ export async function fetchSlotAvailability(
   if (!client) {
     return {
       configured: false,
+      reservedMinutes: [],
+      blockedMinutes: [],
+      bookedMinutes: [],
       pendingMinutes: [],
       confirmedMinutes: [],
       pendingHours: [],
@@ -140,36 +166,52 @@ export async function fetchSlotAvailability(
     };
   }
 
-  const primary = await client
-    .from("booked_slot_hours")
-    .select("slot_hour, slot_minute, status")
-    .eq("turf_id", turfId)
-    .eq("booking_date", bookingDateIso)
-    .in("status", ["pending", "confirmed"]);
+  let rowsData: ActiveSlotHourRow[] | null = null;
+  let error: { code?: string; message: string } | null = null;
 
-  let rowsData = primary.data as ActiveSlotHourRow[] | null;
-  let error = primary.error;
+  // Prefer server-side RPC which cleans expired 10-minute reservations first
+  const rpcRes = await client.rpc("get_public_slot_availability", {
+    p_turf_id: turfId,
+    p_booking_date: bookingDateIso,
+  });
 
-  // Graceful fallback if DB hasn't yet run the slot_minute schema upgrade
-  if (
-    error &&
-    (error.code === "42703" ||
-      error.code === "PGRST204" ||
-      error.message.includes("slot_minute"))
-  ) {
-    const legacy = await client
+  if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+    rowsData = rpcRes.data as ActiveSlotHourRow[];
+  } else {
+    const primary = await client
       .from("booked_slot_hours")
-      .select("slot_hour, status")
+      .select("slot_hour, slot_minute, status, expires_at, block_kind")
       .eq("turf_id", turfId)
       .eq("booking_date", bookingDateIso)
-      .in("status", ["pending", "confirmed"]);
-    rowsData = legacy.data as ActiveSlotHourRow[] | null;
-    error = legacy.error;
+      .in("status", ["reserved", "pending", "confirmed"]);
+
+    rowsData = primary.data as ActiveSlotHourRow[] | null;
+    error = primary.error;
+
+    if (
+      error &&
+      (error.code === "42703" ||
+        error.code === "PGRST204" ||
+        error.message.includes("expires_at") ||
+        error.message.includes("block_kind"))
+    ) {
+      const legacy = await client
+        .from("booked_slot_hours")
+        .select("slot_hour, slot_minute, status")
+        .eq("turf_id", turfId)
+        .eq("booking_date", bookingDateIso)
+        .in("status", ["pending", "confirmed"]);
+      rowsData = legacy.data as ActiveSlotHourRow[] | null;
+      error = legacy.error;
+    }
   }
 
   if (error) {
     return {
       configured: true,
+      reservedMinutes: [],
+      blockedMinutes: [],
+      bookedMinutes: [],
       pendingMinutes: [],
       confirmedMinutes: [],
       pendingHours: [],
@@ -178,13 +220,25 @@ export async function fetchSlotAvailability(
     };
   }
 
+  const nowMs = Date.now();
   const rows = rowsData ?? [];
+  const reservedMinSet = new Set<number>();
+  const blockedMinSet = new Set<number>();
+  const bookedMinSet = new Set<number>();
   const pendingMinSet = new Set<number>();
   const confirmedMinSet = new Set<number>();
   const pendingHrSet = new Set<number>();
   const confirmedHrSet = new Set<number>();
 
   for (const row of rows) {
+    if (
+      row.status === "reserved" &&
+      row.expires_at &&
+      Date.parse(row.expires_at) <= nowMs
+    ) {
+      continue;
+    }
+
     const minsList =
       typeof row.slot_minute === "number"
         ? [row.slot_minute]
@@ -192,7 +246,20 @@ export async function fetchSlotAvailability(
 
     if (row.status === "confirmed") {
       confirmedHrSet.add(row.slot_hour);
-      for (const m of minsList) confirmedMinSet.add(m);
+      for (const m of minsList) {
+        confirmedMinSet.add(m);
+        if (row.block_kind === "admin_block") {
+          blockedMinSet.add(m);
+        } else {
+          bookedMinSet.add(m);
+        }
+      }
+    } else if (row.status === "reserved") {
+      pendingHrSet.add(row.slot_hour);
+      for (const m of minsList) {
+        reservedMinSet.add(m);
+        pendingMinSet.add(m);
+      }
     } else if (row.status === "pending") {
       pendingHrSet.add(row.slot_hour);
       for (const m of minsList) pendingMinSet.add(m);
@@ -201,6 +268,9 @@ export async function fetchSlotAvailability(
 
   return {
     configured: true,
+    reservedMinutes: Array.from(reservedMinSet),
+    blockedMinutes: Array.from(blockedMinSet),
+    bookedMinutes: Array.from(bookedMinSet),
     pendingMinutes: Array.from(pendingMinSet),
     confirmedMinutes: Array.from(confirmedMinSet),
     pendingHours: Array.from(pendingHrSet),

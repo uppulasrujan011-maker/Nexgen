@@ -9,6 +9,24 @@ import {
   TurfId,
 } from "@/types/domain";
 
+export const ADVANCE_PAYMENT_PERCENT = 10;
+export const RESERVATION_HOLD_MINUTES = 10;
+
+export function calculatePaymentSplit(totalAmount: number): {
+  advancePercent: number;
+  advanceAmount: number;
+  remainingAmount: number;
+} {
+  const safeTotal = Math.max(0, Number.isFinite(totalAmount) ? totalAmount : 0);
+  const advanceAmount = Math.round(safeTotal * (ADVANCE_PAYMENT_PERCENT / 100) * 100) / 100;
+  const remainingAmount = Math.round((safeTotal - advanceAmount) * 100) / 100;
+  return {
+    advancePercent: ADVANCE_PAYMENT_PERCENT,
+    advanceAmount,
+    remainingAmount,
+  };
+}
+
 /**
  * Standard simplified booking duration choices for /booking
  */
@@ -372,6 +390,8 @@ export function calculateBookingQuote(params: {
       ? "Weekend Rate (Sat–Sun)"
       : "Weekday Rate (Mon–Fri)";
 
+  const paymentSplit = calculatePaymentSplit(bestEstimatedTotal);
+
   return {
     turfId,
     turfCode: turfConfig?.code ?? meta.code,
@@ -392,6 +412,9 @@ export function calculateBookingQuote(params: {
     appliedOfferTitle: bestOffer ? bestOffer.title : null,
     savingsAmount: bestOffer ? Math.max(0, bestNormalPrice - bestEstimatedTotal) : 0,
     estimatedTotal: bestEstimatedTotal,
+    advancePercent: paymentSplit.advancePercent,
+    advanceAmount: paymentSplit.advanceAmount,
+    remainingAmount: paymentSplit.remainingAmount,
     endTimeFormatted: formatTime12FromMinutes(endTotalMinutes),
     isValidSlotWindow,
   };

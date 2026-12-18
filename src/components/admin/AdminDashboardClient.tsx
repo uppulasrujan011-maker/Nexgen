@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useMemo, useState, useTransition } from "react";
+import React, { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  Ban,
   Calendar,
   CalendarClock,
   CheckCircle2,
@@ -18,6 +19,7 @@ import {
   LogOut,
   MessageCircle,
   Phone,
+  PlusSquare,
   RefreshCw,
   Search,
   Settings,
@@ -35,6 +37,7 @@ import {
   AdminWebsiteContentSection,
   AdminWebsiteSettingsSection,
 } from "@/components/admin/AdminControlPanelSections";
+import { AdminOfflineBookingPanel } from "@/components/admin/AdminOfflineBookingPanel";
 import {
   adminApproveCancellationAction,
   adminApproveExtensionAction,
@@ -58,7 +61,13 @@ import {
   buildAdminStatusWhatsAppUrl,
   normalizeWhatsAppDigits,
 } from "@/lib/whatsapp/links";
-import type { BookingAuditLogRecord, PublicWebsiteConfig, TurfId } from "@/types/domain";
+import type {
+  BookingAuditLogRecord,
+  BookingSourceType,
+  PaymentStatusType,
+  PublicWebsiteConfig,
+  TurfId,
+} from "@/types/domain";
 import {
   buildAdminCancellationDecisionWhatsAppUrl,
   buildAdminExtensionDecisionWhatsAppUrl,
@@ -73,6 +82,7 @@ interface AdminDashboardClientProps {
 type AdminTab =
   | "bookings"
   | "schedule"
+  | "offline"
   | "offers"
   | "pricing"
   | "content"
@@ -129,7 +139,71 @@ function formatTimestamp(iso: string | null): string {
   }
 }
 
+function SourceBadge({ source }: { source?: BookingSourceType }) {
+  if (source === "admin_block") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-sm bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#F5F5F5] ring-1 ring-white/25">
+        <Ban className="h-3 w-3" />
+        Blocked
+      </span>
+    );
+  }
+  if (source === "offline") {
+    return (
+      <span className="inline-flex items-center rounded-sm bg-sky-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-300 ring-1 ring-sky-400/35">
+        Offline
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center rounded-sm bg-[#D4FF3A]/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#D4FF3A] ring-1 ring-[#D4FF3A]/30">
+      Online
+    </span>
+  );
+}
+
+function PaymentBadge({ status }: { status?: PaymentStatusType }) {
+  if (status === "paid") {
+    return (
+      <span className="inline-flex items-center rounded-sm bg-emerald-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300 ring-1 ring-emerald-400/35">
+        10% Paid
+      </span>
+    );
+  }
+  if (status === "pending") {
+    return (
+      <span className="inline-flex items-center rounded-sm bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-400/35">
+        Pay Pending
+      </span>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <span className="inline-flex items-center rounded-sm bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-300 ring-1 ring-rose-400/35">
+        Pay Failed
+      </span>
+    );
+  }
+  return null;
+}
+
 function StatusBadge({ status }: { status: BookingStatus }) {
+  if (status === "reserved") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-sm bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-200 ring-1 ring-amber-400/45">
+        <Clock className="h-3.5 w-3.5" />
+        10m Hold
+      </span>
+    );
+  }
+  if (status === "expired") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-sm bg-white/10 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-[#A7B1BC] ring-1 ring-white/20">
+        <X className="h-3.5 w-3.5" />
+        Expired
+      </span>
+    );
+  }
   if (status === "confirmed") {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-sm bg-[#D4FF3A]/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-[#D4FF3A] ring-1 ring-[#D4FF3A]/40">
@@ -181,6 +255,9 @@ export function AdminDashboardClient({
     useState<PublicWebsiteConfig>(initialSiteConfig);
   const [activeTab, setActiveTab] = useState<AdminTab>("bookings");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<"all" | BookingSourceType>(
+    "all"
+  );
   const [turfFilter, setTurfFilter] = useState<"all" | TurfId>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [scheduleDate, setScheduleDate] = useState<string>(() => {
@@ -211,6 +288,16 @@ export function AdminDashboardClient({
 
   const [isRefreshing, startRefreshTransition] = useTransition();
   const [isMutating, startMutationTransition] = useTransition();
+  const [clockMs, setClockMs] = useState<number>(0);
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => setClockMs(Date.now()));
+    const interval = setInterval(() => setClockMs(Date.now()), 15000);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearInterval(interval);
+    };
+  }, []);
 
   const selectedBooking = useMemo(
     () => bookings.find((b) => b.id === selectedBookingId) ?? null,
@@ -221,17 +308,27 @@ export function AdminDashboardClient({
   const statusCounts = useMemo(() => {
     const counts = {
       all: bookings.length,
+      reserved: 0,
       pending: 0,
       confirmed: 0,
+      offlineConfirmed: 0,
+      blockedCount: 0,
       cancellation_requested: 0,
       cancellationRequested: 0,
       extensionRequested: 0,
       rejected: 0,
       cancelled: 0,
+      expired: 0,
       confirmedRevenue: 0,
     };
     for (const b of bookings) {
       counts[b.status] += 1;
+      if (b.status === "confirmed" && b.booking_source === "offline") {
+        counts.offlineConfirmed += 1;
+      }
+      if (b.status === "confirmed" && b.booking_source === "admin_block") {
+        counts.blockedCount += 1;
+      }
       if (b.status === "cancellation_requested") {
         counts.cancellationRequested += 1;
       }
@@ -248,18 +345,25 @@ export function AdminDashboardClient({
     return counts;
   }, [bookings]);
 
-  // Confirmed & Pending overlap index keyed by `${turf_id}::${booking_date}::${slotMinute}`
+  // Confirmed, Pending & Active 10-Min Reserved Hold overlap index
   const slotOccupancyMap = useMemo(() => {
     const confirmedMap = new Map<string, BookingRecord>();
     const pendingMap = new Map<string, BookingRecord[]>();
 
     for (const b of bookings) {
+      const isExpiredHold =
+        clockMs > 0 &&
+        b.status === "reserved" &&
+        b.reservation_expires_at &&
+        Date.parse(b.reservation_expires_at) <= clockMs;
+      if (isExpiredHold) continue;
+
       const slotMins = getOccupiedMinuteIndices(b);
       for (const m of slotMins) {
         const key = `${b.turf_id}::${b.booking_date}::${m}`;
         if (b.status === "confirmed" || b.status === "cancellation_requested") {
           confirmedMap.set(key, b);
-        } else if (b.status === "pending") {
+        } else if (b.status === "pending" || b.status === "reserved") {
           const existing = pendingMap.get(key) ?? [];
           existing.push(b);
           pendingMap.set(key, existing);
@@ -284,7 +388,7 @@ export function AdminDashboardClient({
     }
 
     return { confirmedMap, pendingMap };
-  }, [bookings]);
+  }, [bookings, clockMs]);
 
   function getConflictInfo(booking: BookingRecord): {
     confirmedConflict: BookingRecord | null;
@@ -320,6 +424,12 @@ export function AdminDashboardClient({
       } else if (statusFilter !== "all" && b.status !== statusFilter) {
         return false;
       }
+      if (
+        sourceFilter !== "all" &&
+        (b.booking_source ?? "online") !== sourceFilter
+      ) {
+        return false;
+      }
       if (turfFilter !== "all" && b.turf_id !== turfFilter) return false;
       if (q) {
         const hay = [
@@ -335,7 +445,7 @@ export function AdminDashboardClient({
       }
       return true;
     });
-  }, [bookings, statusFilter, turfFilter, searchQuery]);
+  }, [bookings, statusFilter, sourceFilter, turfFilter, searchQuery]);
 
   const availableScheduleDates = useMemo(() => {
     const set = new Set<string>();
@@ -866,6 +976,18 @@ export function AdminDashboardClient({
 
           <button
             type="button"
+            onClick={() => setActiveTab("offline")}
+            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "offline"
+              ? "bg-[#D4FF3A] text-[#111111]"
+              : "text-[#A7B1BC] hover:bg-white/5 hover:text-[#F5F5F5]"
+              }`}
+          >
+            <PlusSquare className="h-4 w-4" />
+            Offline / Block Slot
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab("offers")}
             className={`inline-flex items-center gap-2 whitespace-nowrap rounded-sm px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition ${activeTab === "offers"
               ? "bg-[#D4FF3A] text-[#111111]"
@@ -991,30 +1113,31 @@ export function AdminDashboardClient({
         <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <div className="rounded-sm border border-white/10 bg-[#262626] p-4">
             <div className="flex items-center justify-between text-xs uppercase tracking-wider text-[#A7B1BC]">
-              <span>Pending / Action Req</span>
+              <span>10m Holds / Action Req</span>
               <Clock className="h-4 w-4 text-amber-300" />
             </div>
             <p className="mt-2 font-display text-3xl font-extrabold text-amber-300">
-              {statusCounts.pending +
+              {statusCounts.reserved +
+                statusCounts.pending +
                 statusCounts.cancellationRequested +
                 statusCounts.extensionRequested}
             </p>
             <p className="mt-1 text-xs text-[#A7B1BC]">
-              {statusCounts.pending} new • {statusCounts.cancellationRequested}{" "}
+              {statusCounts.reserved} hold • {statusCounts.cancellationRequested}{" "}
               cancel • {statusCounts.extensionRequested} ext
             </p>
           </div>
 
           <div className="rounded-sm border border-white/10 bg-[#262626] p-4">
             <div className="flex items-center justify-between text-xs uppercase tracking-wider text-[#A7B1BC]">
-              <span>Confirmed Slots</span>
+              <span>Confirmed / Blocked</span>
               <CheckCircle2 className="h-4 w-4 text-[#D4FF3A]" />
             </div>
             <p className="mt-2 font-display text-3xl font-extrabold text-[#D4FF3A]">
               {statusCounts.confirmed}
             </p>
             <p className="mt-1 text-xs text-[#A7B1BC]">
-              Locked on customer schedule
+              {statusCounts.offlineConfirmed} offline • {statusCounts.blockedCount} blocked
             </p>
           </div>
 
@@ -1054,26 +1177,34 @@ export function AdminDashboardClient({
                 {(
                   [
                     { id: "all", label: `All (${statusCounts.all})` },
-                    { id: "pending", label: `Pending (${statusCounts.pending})` },
                     {
                       id: "confirmed",
                       label: `Confirmed (${statusCounts.confirmed})`,
                     },
                     {
+                      id: "reserved",
+                      label: `10m Hold (${statusCounts.reserved})`,
+                    },
+                    { id: "pending", label: `Pending (${statusCounts.pending})` },
+                    {
                       id: "cancellation_requested",
-                      label: `Cancellation Req (${statusCounts.cancellationRequested})`,
+                      label: `Cancel Req (${statusCounts.cancellationRequested})`,
                     },
                     {
                       id: "extension_requested",
-                      label: `Extension Req (${statusCounts.extensionRequested})`,
-                    },
-                    {
-                      id: "rejected",
-                      label: `Rejected (${statusCounts.rejected})`,
+                      label: `Ext Req (${statusCounts.extensionRequested})`,
                     },
                     {
                       id: "cancelled",
                       label: `Cancelled (${statusCounts.cancelled})`,
+                    },
+                    {
+                      id: "expired",
+                      label: `Expired (${statusCounts.expired})`,
+                    },
+                    {
+                      id: "rejected",
+                      label: `Rejected (${statusCounts.rejected})`,
                     },
                   ] as const
                 ).map((tab) => (
@@ -1092,6 +1223,25 @@ export function AdminDashboardClient({
               </div>
 
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <div className="relative">
+                  <Filter className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A7B1BC]" />
+                  <select
+                    aria-label="Filter by source"
+                    value={sourceFilter}
+                    onChange={(e) =>
+                      setSourceFilter(
+                        e.target.value as "all" | BookingSourceType
+                      )
+                    }
+                    className="rounded-sm border border-white/15 bg-[#0D0D0D] py-2 pl-8 pr-6 text-xs font-medium text-[#F5F5F5] focus:border-[#D4FF3A] focus:outline-none"
+                  >
+                    <option value="all">All Sources</option>
+                    <option value="online">Online Only</option>
+                    <option value="offline">Offline Only</option>
+                    <option value="admin_block">Blocked Slots Only</option>
+                  </select>
+                </div>
+
                 <div className="relative">
                   <Filter className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A7B1BC]" />
                   <select
@@ -1165,7 +1315,9 @@ export function AdminDashboardClient({
                             estimatedTotal: booking.estimated_total,
                             action:
                               booking.status === "pending" ||
-                              booking.status === "cancellation_requested"
+                              booking.status === "cancellation_requested" ||
+                              booking.status === "reserved" ||
+                              booking.status === "expired"
                                 ? "contact"
                                 : booking.status,
                             note: booking.admin_notes,
@@ -1182,6 +1334,8 @@ export function AdminDashboardClient({
                                 </div>
                                 <div className="mt-1.5 flex flex-wrap gap-1">
                                   <StatusBadge status={booking.status} />
+                                  <SourceBadge source={booking.booking_source} />
+                                  <PaymentBadge status={booking.payment_status} />
                                   {booking.extension_status === "pending" && (
                                     <span className="inline-flex items-center rounded-sm bg-sky-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-300 ring-1 ring-sky-400/40">
                                       Ext Req
@@ -1235,16 +1389,29 @@ export function AdminDashboardClient({
 
                               <td className="px-4 py-3.5 align-top">
                                 <div className="font-display text-lg font-extrabold text-[#D4FF3A]">
-                                  {booking.estimated_total !== null
+                                  {booking.booking_source === "admin_block"
+                                    ? "Blocked"
+                                    : booking.estimated_total !== null
                                     ? `₹${booking.estimated_total}`
                                     : "TBD"}
                                 </div>
                                 <div className="text-[11px] uppercase tracking-wider text-[#A7B1BC]">
-                                  {booking.pricing_tier}
-                                  {booking.hourly_rate
-                                    ? ` • ₹${booking.hourly_rate}/hr`
-                                    : ""}
+                                  {booking.booking_source === "admin_block"
+                                    ? "Admin Slot Hold"
+                                    : `${booking.pricing_tier}${
+                                        booking.hourly_rate
+                                          ? ` • ₹${booking.hourly_rate}/hr`
+                                          : ""
+                                      }`}
                                 </div>
+                                {booking.booking_source === "online" &&
+                                  typeof booking.advance_amount === "number" &&
+                                  booking.advance_amount > 0 && (
+                                    <div className="mt-0.5 text-[10px] text-[#A7B1BC] tabular-nums">
+                                      10% Adv: ₹{booking.advance_amount} • Bal: ₹
+                                      {booking.remaining_amount ?? 0}
+                                    </div>
+                                  )}
                                 {booking.applied_offer && (
                                   <span className="mt-1 inline-flex items-center gap-1 rounded-sm bg-[#D4FF3A]/10 px-2 py-0.5 text-[10px] font-bold uppercase text-[#D4FF3A]">
                                     <Sparkles className="h-3 w-3" />
@@ -1383,6 +1550,7 @@ export function AdminDashboardClient({
                           </div>
                           <div className="flex flex-col items-end gap-1">
                             <StatusBadge status={booking.status} />
+                            <SourceBadge source={booking.booking_source} />
                             {booking.extension_status === "pending" && (
                               <span className="inline-flex items-center rounded-sm bg-sky-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-300 ring-1 ring-sky-400/40">
                                 Ext Req
@@ -1542,8 +1710,20 @@ export function AdminDashboardClient({
                                   className="flex w-full items-center justify-between rounded-sm border border-[#D4FF3A]/40 bg-[#D4FF3A]/10 px-3 py-1.5 text-left transition hover:bg-[#D4FF3A]/20"
                                 >
                                   <div>
-                                    <span className="font-bold text-[#D4FF3A]">
-                                      CONFIRMED #{confirmed.reference_id}
+                                    <span
+                                      className={`font-bold ${
+                                        confirmed.booking_source === "admin_block"
+                                          ? "text-[#F5F5F5]"
+                                          : confirmed.booking_source === "offline"
+                                          ? "text-sky-300"
+                                          : "text-[#D4FF3A]"
+                                      }`}
+                                    >
+                                      {confirmed.booking_source === "admin_block"
+                                        ? `BLOCKED #${confirmed.reference_id}`
+                                        : confirmed.booking_source === "offline"
+                                        ? `OFFLINE #${confirmed.reference_id}`
+                                        : `CONFIRMED #${confirmed.reference_id}`}
                                     </span>
                                     <span className="ml-2 text-[#F5F5F5]">
                                       {confirmed.customer_name}
@@ -1568,14 +1748,16 @@ export function AdminDashboardClient({
                                 >
                                   <div>
                                     <span className="font-bold text-amber-300">
-                                      PENDING #{p.reference_id}
+                                      {p.status === "reserved"
+                                        ? `10m HOLD #${p.reference_id}`
+                                        : `PENDING #${p.reference_id}`}
                                     </span>
                                     <span className="ml-2 text-[#F5F5F5]">
                                       {p.customer_name}
                                     </span>
                                   </div>
                                   <span className="text-[11px] text-amber-200/80">
-                                    Review
+                                    {p.status === "reserved" ? "Hold" : "Review"}
                                   </span>
                                 </button>
                               ))}
@@ -1589,6 +1771,20 @@ export function AdminDashboardClient({
               </div>
             )}
           </section>
+        )}
+
+        {/* TAB 2B: OFFLINE BOOKING & SLOT BLOCKING */}
+        {activeTab === "offline" && (
+          <AdminOfflineBookingPanel
+            bookings={bookings}
+            siteConfig={siteConfig}
+            onBookingCreated={(created, msg) => {
+              setBookings((prev) => [created, ...prev]);
+              setFeedbackBanner({ type: "success", text: msg });
+            }}
+            onSelectBooking={(b) => openDetailModal(b)}
+            onError={(err) => setFeedbackBanner({ type: "error", text: err })}
+          />
         )}
 
         {/* TAB 3: OFFERS MANAGEMENT */}
@@ -1668,6 +1864,8 @@ export function AdminDashboardClient({
                     #{selectedBooking.reference_id}
                   </span>
                   <StatusBadge status={selectedBooking.status} />
+                  <SourceBadge source={selectedBooking.booking_source} />
+                  <PaymentBadge status={selectedBooking.payment_status} />
                 </div>
                 <h2
                   id="admin-booking-modal-title"
@@ -1761,9 +1959,11 @@ export function AdminDashboardClient({
                 </p>
               </div>
               <div>
-                <span className="text-[#A7B1BC]">Rate & Estimated Total</span>
+                <span className="text-[#A7B1BC]">Rate &amp; Payment Split</span>
                 <p className="mt-0.5 font-bold text-[#D4FF3A]">
-                  {selectedBooking.estimated_total !== null
+                  {selectedBooking.booking_source === "admin_block"
+                    ? "₹0 (Blocked by Admin)"
+                    : selectedBooking.estimated_total !== null
                     ? `₹${selectedBooking.estimated_total}`
                     : "TBD"}{" "}
                   <span className="font-normal text-[#A7B1BC]">
@@ -1774,6 +1974,16 @@ export function AdminDashboardClient({
                     )
                   </span>
                 </p>
+                {selectedBooking.booking_source !== "admin_block" && (
+                  <p className="mt-0.5 text-[11px] text-[#A7B1BC] tabular-nums">
+                    Payment: {selectedBooking.payment_status ?? "unpaid"} • 10%
+                    Advance: ₹{selectedBooking.advance_amount ?? 0} • Venue Bal:
+                    ₹{selectedBooking.remaining_amount ?? 0}
+                    {selectedBooking.payment_reference
+                      ? ` • Ref: ${selectedBooking.payment_reference}`
+                      : ""}
+                  </p>
+                )}
               </div>
               {selectedBooking.applied_offer && (
                 <div className="sm:col-span-2">
@@ -2109,7 +2319,8 @@ export function AdminDashboardClient({
                 </button>
               )}
 
-              {(selectedBooking.status === "pending" ||
+              {(selectedBooking.status === "reserved" ||
+                selectedBooking.status === "pending" ||
                 selectedBooking.status === "confirmed") && (
                   <>
                     <button
@@ -2118,7 +2329,13 @@ export function AdminDashboardClient({
                       onClick={() => handleCancelBooking(selectedBooking)}
                       className="inline-flex items-center gap-1.5 rounded-sm border border-white/20 bg-[#262626] px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#F5F5F5] transition hover:bg-white/10 disabled:opacity-40"
                     >
-                      Cancel Booking
+                      {selectedBooking.booking_source === "admin_block"
+                        ? "Unblock Slot"
+                        : selectedBooking.booking_source === "offline"
+                        ? "Cancel Offline Booking"
+                        : selectedBooking.status === "reserved"
+                        ? "Release Hold"
+                        : "Cancel Booking"}
                     </button>
 
                     <button
@@ -2145,7 +2362,9 @@ export function AdminDashboardClient({
                   estimatedTotal: selectedBooking.estimated_total,
                   action:
                     selectedBooking.status === "pending" ||
-                    selectedBooking.status === "cancellation_requested"
+                    selectedBooking.status === "cancellation_requested" ||
+                    selectedBooking.status === "reserved" ||
+                    selectedBooking.status === "expired"
                       ? "contact"
                       : selectedBooking.status,
                   note: actionReason || selectedBooking.admin_notes,

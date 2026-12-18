@@ -126,6 +126,16 @@ ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_end_time text;
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_charge numeric(10, 2);
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_requested_at timestamptz;
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS extension_resolved_at timestamptz;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS booking_source text NOT NULL DEFAULT 'online';
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS payment_gateway text NOT NULL DEFAULT 'razorpay';
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS payment_status text NOT NULL DEFAULT 'unpaid';
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS payment_reference text;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS payment_order_id text;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS advance_percent integer NOT NULL DEFAULT 10;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS advance_amount numeric(10, 2) NOT NULL DEFAULT 0;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS remaining_amount numeric(10, 2) NOT NULL DEFAULT 0;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS payment_verified_at timestamptz;
+ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS reservation_expires_at timestamptz;
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS confirmed_at timestamptz;
 ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS confirmed_by uuid;
@@ -151,10 +161,13 @@ SET
   END
 WHERE start_minute IS NULL OR customer_phone_digits = '' OR turf_name = '' OR playing_duration_label = '';
 
--- Refresh constraints to support 1-4 hour durations and all statuses
 ALTER TABLE public.bookings DROP CONSTRAINT IF EXISTS bookings_status_check;
 ALTER TABLE public.bookings DROP CONSTRAINT IF EXISTS bookings_selected_duration_check;
 ALTER TABLE public.bookings DROP CONSTRAINT IF EXISTS bookings_effective_playing_check;
+ALTER TABLE public.bookings DROP CONSTRAINT IF EXISTS bookings_customer_name_check;
+ALTER TABLE public.bookings DROP CONSTRAINT IF EXISTS bookings_customer_phone_check;
+ALTER TABLE public.bookings DROP CONSTRAINT IF EXISTS bookings_booking_source_check;
+ALTER TABLE public.bookings DROP CONSTRAINT IF EXISTS bookings_payment_status_check;
 
 DO $$
 BEGIN
@@ -191,13 +204,13 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'bookings_customer_name_check' AND conrelid = 'public.bookings'::regclass
   ) THEN
-    ALTER TABLE public.bookings ADD CONSTRAINT bookings_customer_name_check CHECK (char_length(trim(customer_name)) >= 2);
+    ALTER TABLE public.bookings ADD CONSTRAINT bookings_customer_name_check CHECK (booking_source <> 'online' OR char_length(trim(customer_name)) >= 2);
   END IF;
 
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'bookings_customer_phone_check' AND conrelid = 'public.bookings'::regclass
   ) THEN
-    ALTER TABLE public.bookings ADD CONSTRAINT bookings_customer_phone_check CHECK (char_length(trim(customer_phone)) >= 8);
+    ALTER TABLE public.bookings ADD CONSTRAINT bookings_customer_phone_check CHECK (booking_source <> 'online' OR char_length(trim(customer_phone)) >= 8);
   END IF;
 
   IF NOT EXISTS (
@@ -207,9 +220,21 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'bookings_booking_source_check' AND conrelid = 'public.bookings'::regclass
+  ) THEN
+    ALTER TABLE public.bookings ADD CONSTRAINT bookings_booking_source_check CHECK (booking_source IN ('online', 'offline', 'admin_block'));
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'bookings_payment_status_check' AND conrelid = 'public.bookings'::regclass
+  ) THEN
+    ALTER TABLE public.bookings ADD CONSTRAINT bookings_payment_status_check CHECK (payment_status IN ('unpaid', 'pending', 'paid', 'failed', 'cancelled', 'not_required'));
+  END IF;
+
+  IF NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'bookings_status_check' AND conrelid = 'public.bookings'::regclass
   ) THEN
-    ALTER TABLE public.bookings ADD CONSTRAINT bookings_status_check CHECK (status IN ('pending', 'confirmed', 'cancellation_requested', 'rejected', 'cancelled'));
+    ALTER TABLE public.bookings ADD CONSTRAINT bookings_status_check CHECK (status IN ('reserved', 'pending', 'confirmed', 'cancellation_requested', 'rejected', 'cancelled', 'expired'));
   END IF;
 
   IF NOT EXISTS (
@@ -244,9 +269,11 @@ CREATE TABLE IF NOT EXISTS public.booked_slot_hours (
 
 ALTER TABLE public.booked_slot_hours ADD COLUMN IF NOT EXISTS slot_minute integer;
 ALTER TABLE public.booked_slot_hours ADD COLUMN IF NOT EXISTS is_extension boolean NOT NULL DEFAULT false;
+ALTER TABLE public.booked_slot_hours ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+ALTER TABLE public.booked_slot_hours ADD COLUMN IF NOT EXISTS block_kind text NOT NULL DEFAULT 'booking';
 UPDATE public.booked_slot_hours SET slot_minute = slot_hour * 60 WHERE slot_minute IS NULL;
 
--- Drop legacy indexes/triggers before rebuilding 30-min active (pending + confirmed) locks
+-- Drop legacy indexes/triggers before rebuilding 30-min active (reserved + pending + confirmed) locks
 DROP TRIGGER IF EXISTS trg_sync_booking_slot_hours ON public.bookings;
 DROP FUNCTION IF EXISTS public.sync_booking_slot_hours();
 DROP INDEX IF EXISTS public.booked_slot_hours_active_uniq;
@@ -256,6 +283,7 @@ DROP INDEX IF EXISTS public.booked_slot_hours_confirmed_lookup_idx;
 
 ALTER TABLE public.booked_slot_hours DROP CONSTRAINT IF EXISTS booked_slot_hours_status_check;
 ALTER TABLE public.booked_slot_hours DROP CONSTRAINT IF EXISTS booked_slot_hours_hour_check;
+ALTER TABLE public.booked_slot_hours DROP CONSTRAINT IF EXISTS booked_slot_hours_block_kind_check;
 
 DO $$
 BEGIN
@@ -280,18 +308,24 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'booked_slot_hours_status_check' AND conrelid = 'public.booked_slot_hours'::regclass
   ) THEN
-    ALTER TABLE public.booked_slot_hours ADD CONSTRAINT booked_slot_hours_status_check CHECK (status IN ('pending', 'confirmed'));
+    ALTER TABLE public.booked_slot_hours ADD CONSTRAINT booked_slot_hours_status_check CHECK (status IN ('reserved', 'pending', 'confirmed'));
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'booked_slot_hours_block_kind_check' AND conrelid = 'public.booked_slot_hours'::regclass
+  ) THEN
+    ALTER TABLE public.booked_slot_hours ADD CONSTRAINT booked_slot_hours_block_kind_check CHECK (block_kind IN ('booking', 'reservation', 'offline', 'admin_block', 'extension'));
   END IF;
 END $$;
 
--- Atomic 30-minute overlap prevention: BOTH pending and confirmed slots lock (turf_id, booking_date, slot_minute)
+-- Atomic 30-minute overlap prevention: active reserved, pending, and confirmed slots lock (turf_id, booking_date, slot_minute)
 CREATE UNIQUE INDEX IF NOT EXISTS booked_slot_hours_active_uniq
   ON public.booked_slot_hours (turf_id, booking_date, slot_minute)
-  WHERE status IN ('pending', 'confirmed');
+  WHERE status IN ('reserved', 'pending', 'confirmed');
 
 CREATE INDEX IF NOT EXISTS booked_slot_hours_active_lookup_idx
   ON public.booked_slot_hours (turf_id, booking_date)
-  WHERE status IN ('pending', 'confirmed');
+  WHERE status IN ('reserved', 'pending', 'confirmed');
 
 -- Backfill full 30-minute block locks for all existing active pending/confirmed bookings
 INSERT INTO public.booked_slot_hours (booking_id, turf_id, booking_date, slot_hour, slot_minute, status)
@@ -898,8 +932,23 @@ BEGIN
   BEGIN
     FOR v_offset IN 0..(v_half_hours - 1) LOOP
       v_slot_min := v_start_minute + v_offset * 30;
-      INSERT INTO public.booked_slot_hours (booking_id, turf_id, booking_date, slot_hour, slot_minute, status, is_extension)
-      VALUES (p_booking_id, p_turf_id, p_booking_date, (v_slot_min / 60)::integer, v_slot_min, v_booking.status, false);
+      INSERT INTO public.booked_slot_hours (
+        booking_id, turf_id, booking_date, slot_hour, slot_minute, status, is_extension, expires_at, block_kind
+      ) VALUES (
+        p_booking_id,
+        p_turf_id,
+        p_booking_date,
+        (v_slot_min / 60)::integer,
+        v_slot_min,
+        v_booking.status,
+        false,
+        v_booking.reservation_expires_at,
+        CASE
+          WHEN v_booking.booking_source = 'offline' THEN 'offline'
+          WHEN v_booking.booking_source = 'admin_block' THEN 'admin_block'
+          ELSE 'booking'
+        END
+      );
     END LOOP;
   EXCEPTION
     WHEN unique_violation THEN
@@ -1660,14 +1709,13 @@ REVOKE ALL ON public.bookings FROM anon;
 GRANT SELECT, INSERT, UPDATE ON public.bookings TO authenticated;
 
 REVOKE ALL ON public.booked_slot_hours FROM anon;
-GRANT SELECT (turf_id, booking_date, slot_hour, slot_minute, status) ON public.booked_slot_hours TO anon;
+GRANT SELECT (turf_id, booking_date, slot_hour, slot_minute, status, expires_at, block_kind) ON public.booked_slot_hours TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.booked_slot_hours TO authenticated;
 
 REVOKE ALL ON public.booking_audit_logs FROM anon;
 GRANT SELECT, INSERT ON public.booking_audit_logs TO authenticated;
 
-REVOKE ALL ON FUNCTION public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric, integer, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric, integer, text) TO anon, authenticated;
+DROP FUNCTION IF EXISTS public.create_booking_request(text, text, text, date, integer, text, text, integer, integer, text, text, text, text, text, text, numeric, text, numeric, integer, text);
 
 REVOKE ALL ON FUNCTION public.get_booking_by_token(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_booking_by_token(text) TO anon, authenticated;
@@ -1730,7 +1778,14 @@ CREATE POLICY "Public can submit pending booking requests"
   ON public.bookings
   FOR INSERT
   TO anon, authenticated
-  WITH CHECK (status = 'pending' AND confirmed_at IS NULL AND confirmed_by IS NULL);
+  WITH CHECK (booking_source = 'online' AND status IN ('reserved', 'pending') AND confirmed_at IS NULL AND confirmed_by IS NULL);
+
+DROP POLICY IF EXISTS "Admins can insert offline or blocked bookings" ON public.bookings;
+CREATE POLICY "Admins can insert offline or blocked bookings"
+  ON public.bookings
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (public.is_admin() AND booking_source IN ('offline', 'admin_block'));
 
 DROP POLICY IF EXISTS "Authenticated staff can view bookings" ON public.bookings;
 DROP POLICY IF EXISTS "Only admins can view bookings" ON public.bookings;
@@ -1757,7 +1812,7 @@ CREATE POLICY "Public can read active slot hours"
   ON public.booked_slot_hours
   FOR SELECT
   TO anon, authenticated
-  USING (status IN ('pending', 'confirmed'));
+  USING (status IN ('pending', 'confirmed') OR (status = 'reserved' AND (expires_at IS NULL OR expires_at > now())));
 
 DROP POLICY IF EXISTS "Public can reserve slot hours via trigger" ON public.booked_slot_hours;
 DROP POLICY IF EXISTS "Authenticated staff can manage slot hours" ON public.booked_slot_hours;
@@ -1992,6 +2047,15 @@ CREATE POLICY "Only admins delete gallery images"
   ON storage.objects FOR DELETE
   TO authenticated
   USING (bucket_id = 'gallery' AND public.is_admin());
+
+-- ============================================================================
+-- 9. Automated Booking Reservations, Payment Prep & Offline Slot Management
+-- (Matches supabase/migrations/20261216_automated_booking_and_offline_slots.sql)
+-- ============================================================================
+-- Note: Legacy trusting create_booking_request is replaced by authoritative
+-- server-priced create_booking_reservation, release_expired_reservations,
+-- get_public_slot_availability, process_booking_payment_event, and
+-- admin_create_offline_booking. See supabase/migrations/20261216_automated_booking_and_offline_slots.sql.
 
 -- ============================================================================
 -- FIRST ADMIN SETUP (Run after creating your user in Authentication -> Users)

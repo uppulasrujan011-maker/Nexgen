@@ -213,13 +213,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const startHourFloor = Math.floor(startMinute / 60);
-
     // 4. Authoritative server-side quote calculation from live pricing & offers
     const quote = calculateBookingQuote({
       turfId,
       dateIso: bookingDate,
-      startHour24: startHourFloor,
+      startHour24: Math.floor(startMinute / 60),
       startMinute,
       selectedDurationMinutes: durationMinutes,
       turfConfig: activeTurfCfg,
@@ -243,7 +241,7 @@ export async function POST(request: Request) {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    // 5. Check active (pending OR confirmed) 30-minute slot availability on the server
+    // 5. Check active (reserved, pending, OR confirmed) 30-minute slot availability via server RPC (auto-expires 10m holds)
     const halfHoursNeeded = Math.max(
       1,
       Math.ceil(quote.effectivePlayingMinutes / 30)
@@ -253,37 +251,41 @@ export async function POST(request: Request) {
       (_, idx) => startMinute + idx * 30
     );
 
-    let { data: activeConflicts, error: checkErr } = await supabase
-      .from("booked_slot_hours")
-      .select("slot_minute, status")
-      .eq("turf_id", turfId)
-      .eq("booking_date", bookingDate)
-      .in("status", ["pending", "confirmed"])
-      .in("slot_minute", requestedSlotMinutes);
+    const requestedSet = new Set(requestedSlotMinutes);
+    let activeConflicts: Array<{ slot_minute: number; status: string }> | null =
+      null;
+    let checkErr: { code?: string; message: string } | null = null;
 
-    // Graceful fallback if DB hasn't been upgraded with `slot_minute` yet
-    if (
-      checkErr &&
-      (checkErr.code === "42703" ||
-        checkErr.code === "PGRST204" ||
-        checkErr.message.includes("slot_minute"))
-    ) {
-      const requestedHours = Array.from(
-        new Set(requestedSlotMinutes.map((m) => Math.floor(m / 60)))
-      );
-      const legacyCheck = await supabase
+    const rpcAvail = await supabase.rpc("get_public_slot_availability", {
+      p_turf_id: turfId,
+      p_booking_date: bookingDate,
+    });
+
+    if (!rpcAvail.error && Array.isArray(rpcAvail.data)) {
+      activeConflicts = (
+        rpcAvail.data as Array<{ slot_minute: number; status: string }>
+      ).filter((r) => requestedSet.has(r.slot_minute));
+    } else {
+      const tableCheck = await supabase
         .from("booked_slot_hours")
-        .select("slot_hour, status")
+        .select("slot_minute, status, expires_at")
         .eq("turf_id", turfId)
         .eq("booking_date", bookingDate)
-        .in("status", ["pending", "confirmed"])
-        .in("slot_hour", requestedHours);
+        .in("status", ["reserved", "pending", "confirmed"])
+        .in("slot_minute", requestedSlotMinutes);
+      const nowMs = Date.now();
       activeConflicts =
-        legacyCheck.data?.map((r) => ({
-          slot_minute: r.slot_hour * 60,
-          status: r.status,
-        })) ?? null;
-      checkErr = legacyCheck.error;
+        tableCheck.data
+          ?.filter(
+            (r) =>
+              !(
+                r.status === "reserved" &&
+                r.expires_at &&
+                Date.parse(r.expires_at) <= nowMs
+              )
+          )
+          .map((r) => ({ slot_minute: r.slot_minute, status: r.status })) ?? null;
+      checkErr = tableCheck.error;
     }
 
     if (checkErr) {
@@ -303,14 +305,14 @@ export async function POST(request: Request) {
           ok: false,
           conflict: true,
           error: hasConfirmed
-            ? "One or more time slots in this range are already BOOKED. Please choose another time."
-            : "One or more time slots in this range are currently PENDING review by another customer. Please choose another time.",
+            ? "One or more time slots in this range are already BOOKED or blocked. Please choose another time."
+            : "One or more time slots in this range are currently temporarily held by another customer. Please choose another time.",
         },
         { status: 409 }
       );
     }
 
-    // 6. Atomically save booking request (PENDING) & lock all 30-min blocks in Postgres
+    // 6. Atomically create 10-minute temporary reservation (`reserved`) using authoritative server-side pricing RPC
     const referenceId = generateBookingReference();
     const startTimeFormatted = formatTime12FromMinutes(startMinute);
     const turfDisplayName = `${quote.turfName} (${quote.turfCode})`;
@@ -320,40 +322,34 @@ export async function POST(request: Request) {
       .update(managementToken)
       .digest("hex");
 
-    const { error: insertError } = await supabase.rpc("create_booking_request", {
-      p_reference_id: referenceId,
-      p_turf_id: turfId,
-      p_turf_name: turfDisplayName,
-      p_booking_date: bookingDate,
-      p_start_hour: startHourFloor,
-      p_start_minute: startMinute,
-      p_start_time: startTimeFormatted,
-      p_end_time: quote.endTimeFormatted,
-      p_selected_duration_minutes: durationMinutes,
-      p_effective_playing_minutes: quote.effectivePlayingMinutes,
-      p_playing_duration_label: quote.effectivePlayingLabel,
-      p_customer_name: customerName,
-      p_customer_phone: customerPhone,
-      p_player_count: playerCount || null,
-      p_special_requests: specialRequests || null,
-      p_pricing_tier: quote.dayRateType,
-      p_hourly_rate: quote.hourlyRate,
-      p_applied_offer: quote.appliedOfferTitle,
-      p_estimated_total: quote.estimatedTotal,
-      p_token_hash: managementTokenHash,
-    });
+    const { data: savedRow, error: insertError } = await supabase.rpc(
+      "create_booking_reservation",
+      {
+        p_reference_id: referenceId,
+        p_turf_id: turfId,
+        p_booking_date: bookingDate,
+        p_start_minute: startMinute,
+        p_duration_minutes: durationMinutes,
+        p_customer_name: customerName,
+        p_customer_phone: customerPhone,
+        p_player_count: playerCount || null,
+        p_special_requests: specialRequests || null,
+        p_token_hash: managementTokenHash,
+        p_payment_order_id: null,
+      }
+    );
 
-    if (insertError) {
-      const isConflict = insertError.code === "23505";
-      const isMissingRpc = insertError.code === "PGRST202";
-      const isRateOrDup = insertError.code === "P0001";
+    if (insertError || !savedRow) {
+      const isConflict = insertError?.code === "23505";
+      const isMissingRpc = insertError?.code === "PGRST202";
+      const isRateOrDup = insertError?.code === "P0001";
 
       if (isMissingRpc) {
         return NextResponse.json(
           {
             ok: false,
             error:
-              "Atomic slot reservation database function is not installed yet. Please run updated supabase/schema.sql in SQL Editor.",
+              "Automated reservation database function is not installed yet. Please run the latest SQL migration.",
           },
           { status: 503 }
         );
@@ -364,32 +360,57 @@ export async function POST(request: Request) {
           ok: false,
           conflict: isConflict,
           error: isConflict
-            ? "Another customer just requested an overlapping time range. Please pick another available slot."
+            ? "Another customer just reserved or booked an overlapping time range. Please pick another available slot."
             : isRateOrDup
-            ? insertError.message
-            : `Failed to save booking request: ${insertError.message}`,
+            ? insertError?.message || "Invalid booking parameters."
+            : `Failed to reserve booking slot: ${insertError?.message || "Unknown error"}`,
         },
-        { status: isConflict ? 409 : isRateOrDup ? 429 : 500 }
+        { status: isConflict ? 409 : isRateOrDup ? 400 : 500 }
       );
     }
+
+    const row = savedRow as {
+      reference_id?: string;
+      turf_name?: string;
+      start_time?: string;
+      end_time?: string;
+      playing_duration_label?: string;
+      estimated_total?: number;
+      advance_percent?: number;
+      advance_amount?: number;
+      remaining_amount?: number;
+      payment_status?: string;
+      payment_gateway?: string;
+      reservation_expires_at?: string | null;
+      status?: string;
+    };
 
     return NextResponse.json(
       {
         ok: true,
-        referenceId,
+        referenceId: row.reference_id || referenceId,
         managementToken,
         managementUrl: `/booking/manage/${managementToken}`,
         booking: {
-          referenceId,
-          turfName: turfDisplayName,
+          referenceId: row.reference_id || referenceId,
+          turfName: row.turf_name || turfDisplayName,
           bookingDate,
-          startTime: startTimeFormatted,
-          endTime: quote.endTimeFormatted,
-          playingDurationLabel: quote.effectivePlayingLabel,
-          estimatedTotal: quote.estimatedTotal,
-          status: "pending",
+          startTime: row.start_time || startTimeFormatted,
+          endTime: row.end_time || quote.endTimeFormatted,
+          playingDurationLabel:
+            row.playing_duration_label || quote.effectivePlayingLabel,
+          estimatedTotal: Number(row.estimated_total ?? quote.estimatedTotal),
+          advancePercent: Number(row.advance_percent ?? quote.advancePercent),
+          advanceAmount: Number(row.advance_amount ?? quote.advanceAmount),
+          remainingAmount: Number(
+            row.remaining_amount ?? quote.remainingAmount
+          ),
+          paymentStatus: row.payment_status || "pending",
+          paymentGateway: row.payment_gateway || "razorpay",
+          reservationExpiresAt: row.reservation_expires_at ?? null,
+          status: row.status || "reserved",
         },
-        status: "pending",
+        status: row.status || "reserved",
       },
       { status: 201 }
     );

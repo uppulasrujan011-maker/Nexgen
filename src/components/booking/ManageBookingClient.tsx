@@ -35,6 +35,17 @@ interface ManageBookingClientProps {
 
 function getStatusBadge(status: BookingWorkflowStatus) {
   switch (status) {
+    case "reserved":
+      return {
+        label: "10-Min Hold (Awaiting 10% Payment)",
+        className:
+          "bg-amber-400/20 text-amber-300 border border-amber-400/40",
+      };
+    case "expired":
+      return {
+        label: "Reservation Expired",
+        className: "bg-white/10 text-[#A3A3A3] border border-white/20",
+      };
     case "confirmed":
       return {
         label: "Confirmed",
@@ -526,18 +537,66 @@ export function ManageBookingClient({
 
             <div className="rounded-lg border border-white/10 bg-[#0D0D0D] p-4">
               <span className="text-[10px] font-bold uppercase tracking-wider text-[#A3A3A3] block">
-                Estimated Price
+                Total &amp; 10% Advance Split
               </span>
               <span className="mt-1 font-display text-2xl font-extrabold text-[#D4FF3A] tabular-nums block">
                 ₹{booking.estimated_total ?? 0}
               </span>
+              <span className="text-[11px] text-[#A3A3A3] block">
+                10% Advance: ₹{booking.advance_amount ?? 0} • Venue: ₹
+                {booking.remaining_amount ?? 0}
+              </span>
+              <span className="mt-1 inline-block rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#F5F5F5]">
+                Payment: {booking.payment_status}
+              </span>
               {booking.applied_offer && (
-                <span className="text-[11px] text-[#D4FF3A] block">
+                <span className="mt-1 text-[11px] text-[#D4FF3A] block">
                   {booking.applied_offer}
                 </span>
               )}
             </div>
           </div>
+
+          {booking.status === "reserved" && (
+            <div className="mt-5 rounded-xl border border-amber-400/35 bg-amber-500/10 p-4 text-xs sm:text-sm space-y-1.5">
+              <span className="font-bold uppercase tracking-wider text-amber-300 block">
+                Temporary 10-Minute Slot Hold — Awaiting Payment Setup
+              </span>
+              <p className="text-[#F5F5F5]">
+                Selected slots are held until{" "}
+                <strong>
+                  {booking.reservation_expires_at
+                    ? formatTimestamp(booking.reservation_expires_at)
+                    : "10 minutes from creation"}
+                </strong>
+                . Razorpay merchant credentials are not connected yet, so this
+                booking is NOT confirmed until verified payment is integrated.
+              </p>
+              <p className="text-xs text-[#A3A3A3]">
+                Required 10% Online Advance: ₹{booking.advance_amount} •
+                Remaining 90% at Venue: ₹{booking.remaining_amount}
+              </p>
+            </div>
+          )}
+
+          {booking.status === "confirmed" &&
+            payload.confirmationMessagePreview && (
+              <div className="mt-5 rounded-xl border border-[#D4FF3A]/40 bg-[#0D0D0D] p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <span className="font-bold uppercase tracking-wider text-[#D4FF3A]">
+                    Confirmation Notification Summary
+                  </span>
+                  <span className="text-[11px] text-[#A3A3A3]">
+                    {payload.whatsappBusinessConfigured
+                      ? "WhatsApp Business integration enabled"
+                      : "WhatsApp Business integration pending setup (displayed on web)"}
+                  </span>
+                </div>
+                <pre className="whitespace-pre-wrap font-sans text-xs text-[#F5F5F5] leading-relaxed rounded-lg bg-[#141414] border border-white/10 p-3">
+                  {payload.confirmationMessagePreview}
+                </pre>
+              </div>
+            )}
 
           {/* Pending Extension Status Banner */}
           {booking.extension_status === "pending" && booking.extension_minutes && (
@@ -764,13 +823,12 @@ export function ManageBookingClient({
               <XCircle className="h-5 w-5 text-[#A3A3A3]" />
             </div>
 
-            {booking.status === "pending" ? (
+            {booking.status === "reserved" || booking.status === "pending" ? (
               <div className="mt-3 space-y-4">
                 <p className="text-xs text-[#A3A3A3] leading-relaxed">
-                  Since this booking is still <strong>PENDING</strong> admin
-                  confirmation, cancelling now will immediately mark it{" "}
-                  <strong>CANCELLED</strong> and release its temporarily held
-                  slots.
+                  {booking.status === "reserved"
+                    ? "Your slots are currently under a temporary 10-minute payment hold. Cancelling releases all reserved slots immediately."
+                    : "Since this booking is still PENDING, cancelling now immediately marks it CANCELLED and releases its held slots."}
                 </p>
 
                 {!confirmCancelOpen ? (
@@ -779,7 +837,9 @@ export function ManageBookingClient({
                     onClick={() => setConfirmCancelOpen(true)}
                     className="w-full rounded-lg border border-red-400/40 bg-red-500/10 py-3 px-4 text-xs font-bold uppercase tracking-wider text-red-200 hover:bg-red-500/20 transition-colors"
                   >
-                    Cancel Pending Request
+                    {booking.status === "reserved"
+                      ? "Release Hold & Cancel"
+                      : "Cancel Pending Request"}
                   </button>
                 ) : (
                   <div className="rounded-lg border border-red-400/35 bg-[#0D0D0D] p-4 space-y-3">

@@ -41,6 +41,8 @@ export async function adminListBookingsAction(): Promise<{
   }
 
   const supabase = await createServerSupabaseClient();
+  await supabase.rpc("release_expired_reservations");
+
   const { data, error } = await supabase
     .from("bookings")
     .select("*")
@@ -64,6 +66,8 @@ export async function adminConfirmBookingAction(
   }
 
   const supabase = await createServerSupabaseClient();
+  await supabase.rpc("release_expired_reservations");
+
   const { data, error } = await supabase.rpc("admin_confirm_booking", {
     p_booking_id: bookingId,
   });
@@ -95,6 +99,8 @@ export async function adminRejectBookingAction(
   }
 
   const supabase = await createServerSupabaseClient();
+  await supabase.rpc("release_expired_reservations");
+
   const { data, error } = await supabase.rpc("admin_reject_booking", {
     p_booking_id: bookingId,
     p_reason: reason?.trim() || null,
@@ -119,6 +125,8 @@ export async function adminCancelBookingAction(
   }
 
   const supabase = await createServerSupabaseClient();
+  await supabase.rpc("release_expired_reservations");
+
   const { data, error } = await supabase.rpc("admin_cancel_booking", {
     p_booking_id: bookingId,
     p_reason: reason?.trim() || null,
@@ -208,6 +216,64 @@ export async function adminRescheduleBookingAction(params: {
   return { ok: true, booking: data as BookingRecord };
 }
 
+export async function adminCreateOfflineBookingAction(params: {
+  turfId: TurfId;
+  bookingDate: string;
+  startMinute: number;
+  durationMinutes: number;
+  mode: "offline" | "admin_block";
+  customerName?: string;
+  customerPhone?: string;
+  notes?: string;
+}): Promise<AdminActionResult> {
+  const { admin } = await getVerifiedAdmin();
+  if (!admin) {
+    return { ok: false, error: "Unauthorized: admin access required." };
+  }
+
+  if (params.turfId !== "turf-1" && params.turfId !== "turf-2") {
+    return { ok: false, error: "Please select Turf 1 or Turf 2." };
+  }
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(params.bookingDate)) {
+    return { ok: false, error: "Please enter a valid date (YYYY-MM-DD)." };
+  }
+
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  const suffix = Date.now().toString(36).slice(-3).toUpperCase();
+  const prefix = params.mode === "admin_block" ? "NX-BLK" : "NX-OFF";
+  const referenceId = `${prefix}-${suffix}${rand}`;
+
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase.rpc("admin_create_offline_booking", {
+    p_reference_id: referenceId,
+    p_turf_id: params.turfId,
+    p_booking_date: params.bookingDate,
+    p_start_minute: params.startMinute,
+    p_duration_minutes: params.durationMinutes,
+    p_mode: params.mode,
+    p_customer_name: params.customerName?.trim() || null,
+    p_customer_phone: params.customerPhone?.trim() || null,
+    p_notes: params.notes?.trim() || null,
+  });
+
+  if (error) {
+    const isConflict =
+      error.code === "23505" ||
+      error.message.toLowerCase().includes("conflict") ||
+      error.message.toLowerCase().includes("reserved");
+    return {
+      ok: false,
+      conflict: isConflict,
+      error: error.message,
+    };
+  }
+
+  revalidatePath("/admin");
+  revalidatePath("/booking");
+  return { ok: true, booking: data as BookingRecord };
+}
+
 export async function adminSignOutAction(): Promise<void> {
   const supabase = await createServerSupabaseClient();
   await supabase.auth.signOut();
@@ -224,6 +290,8 @@ export async function adminApproveCancellationAction(
   }
 
   const supabase = await createServerSupabaseClient();
+  await supabase.rpc("release_expired_reservations");
+
   const { data, error } = await supabase.rpc("admin_approve_cancellation", {
     p_booking_id: bookingId,
     p_reason: reason?.trim() || null,
@@ -248,6 +316,8 @@ export async function adminRejectCancellationAction(
   }
 
   const supabase = await createServerSupabaseClient();
+  await supabase.rpc("release_expired_reservations");
+
   const { data, error } = await supabase.rpc("admin_reject_cancellation", {
     p_booking_id: bookingId,
     p_reason: reason?.trim() || null,
@@ -271,6 +341,8 @@ export async function adminApproveExtensionAction(
   }
 
   const supabase = await createServerSupabaseClient();
+  await supabase.rpc("release_expired_reservations");
+
   const { data, error } = await supabase.rpc("admin_approve_extension", {
     p_booking_id: bookingId,
   });
@@ -298,6 +370,8 @@ export async function adminRejectExtensionAction(
   }
 
   const supabase = await createServerSupabaseClient();
+  await supabase.rpc("release_expired_reservations");
+
   const { data, error } = await supabase.rpc("admin_reject_extension", {
     p_booking_id: bookingId,
     p_reason: reason?.trim() || null,
@@ -325,6 +399,8 @@ export async function adminGetBookingAuditLogsAction(
   }
 
   const supabase = await createServerSupabaseClient();
+  await supabase.rpc("release_expired_reservations");
+
   const { data, error } = await supabase
     .from("booking_audit_logs")
     .select("*")

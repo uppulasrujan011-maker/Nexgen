@@ -35,6 +35,9 @@ async function AdminServerGate() {
   }
 
   const supabase = await createServerSupabaseClient();
+  // Clean up any expired 10-minute payment holds before listing bookings
+  await supabase.rpc("release_expired_reservations");
+
   const [{ data }, initialSiteConfig] = await Promise.all([
     supabase
       .from("bookings")

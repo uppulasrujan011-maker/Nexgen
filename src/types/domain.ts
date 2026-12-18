@@ -115,6 +115,9 @@ export interface BookingQuoteResult {
   appliedOfferTitle: string | null;
   savingsAmount: number;
   estimatedTotal: number;
+  advancePercent: number;
+  advanceAmount: number;
+  remainingAmount: number;
   endTimeFormatted: string;
   isValidSlotWindow: boolean;
 }
@@ -310,11 +313,23 @@ export interface SiteContentConfig {
 }
 
 export type BookingWorkflowStatus =
+  | "reserved"
   | "pending"
   | "confirmed"
   | "cancellation_requested"
   | "rejected"
-  | "cancelled";
+  | "cancelled"
+  | "expired";
+
+export type BookingSourceType = "online" | "offline" | "admin_block";
+
+export type PaymentStatusType =
+  | "unpaid"
+  | "pending"
+  | "paid"
+  | "failed"
+  | "cancelled"
+  | "not_required";
 
 export type ExtensionRequestStatus =
   | "none"
@@ -355,6 +370,16 @@ export interface CustomerManagedBooking {
   hourly_rate: number | null;
   applied_offer: string | null;
   estimated_total: number | null;
+  booking_source: BookingSourceType;
+  payment_gateway: string;
+  payment_status: PaymentStatusType;
+  payment_reference: string | null;
+  payment_order_id: string | null;
+  advance_percent: number;
+  advance_amount: number;
+  remaining_amount: number;
+  payment_verified_at: string | null;
+  reservation_expires_at: string | null;
   status: BookingWorkflowStatus;
   cancellation_reason: string | null;
   cancellation_requested_at: string | null;

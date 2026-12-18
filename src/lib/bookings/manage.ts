@@ -4,6 +4,11 @@ import {
   formatTime12FromMinutes,
   getDayRateTypeFromIso,
 } from "@/lib/config/pricing";
+import {
+  buildAutomatedConfirmationMessageText,
+  isWhatsAppBusinessConfigured,
+} from "@/lib/notifications/whatsappBusiness";
+import { getRazorpayConfigStatus } from "@/lib/payments/razorpay";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { loadWebsiteConfigWithClient } from "@/lib/supabase/site-config";
 import type {
@@ -29,6 +34,9 @@ export interface ManagedBookingPayload {
   booking: CustomerManagedBooking;
   auditLogs: BookingAuditLogRecord[];
   extensionOptions: ExtensionOptionPreview[];
+  confirmationMessagePreview: string | null;
+  razorpayConfigured: boolean;
+  whatsappBusinessConfigured: boolean;
   whatsappNumber: string;
   contactPhoneDisplay: string;
   contactPhoneRaw: string;
@@ -154,19 +162,39 @@ export async function loadManagedBookingPayload(
 
   const [config, slotsResult] = await Promise.all([
     loadWebsiteConfigWithClient(supabase),
-    supabase
-      .from("booked_slot_hours")
-      .select("slot_hour, slot_minute, status")
-      .eq("turf_id", booking.turf_id)
-      .eq("booking_date", booking.booking_date)
-      .in("status", ["pending", "confirmed"]),
+    supabase.rpc("get_public_slot_availability", {
+      p_turf_id: booking.turf_id,
+      p_booking_date: booking.booking_date,
+    }),
   ]);
 
-  const blockedMinutes: number[] = [];
-  for (const row of (slotsResult.data ?? []) as Array<{
+  let slotRows = slotsResult.data as Array<{
     slot_hour: number;
     slot_minute?: number | null;
-  }>) {
+    status?: string;
+    expires_at?: string | null;
+  }> | null;
+
+  if (slotsResult.error) {
+    const fallbackSlots = await supabase
+      .from("booked_slot_hours")
+      .select("slot_hour, slot_minute, status, expires_at")
+      .eq("turf_id", booking.turf_id)
+      .eq("booking_date", booking.booking_date)
+      .in("status", ["reserved", "pending", "confirmed"]);
+    slotRows = fallbackSlots.data;
+  }
+
+  const nowMs = Date.now();
+  const blockedMinutes: number[] = [];
+  for (const row of slotRows ?? []) {
+    if (
+      row.status === "reserved" &&
+      row.expires_at &&
+      Date.parse(row.expires_at) <= nowMs
+    ) {
+      continue;
+    }
     if (typeof row.slot_minute === "number") {
       blockedMinutes.push(row.slot_minute);
     } else {
@@ -180,10 +208,30 @@ export async function loadManagedBookingPayload(
     blockedMinutes,
   });
 
+  const confirmationMessagePreview =
+    booking.status === "confirmed" || booking.status === "reserved"
+      ? buildAutomatedConfirmationMessageText({
+          referenceId: booking.reference_id,
+          customerName: booking.customer_name,
+          customerPhone: booking.customer_phone,
+          turfName: booking.turf_name,
+          bookingDate: booking.booking_date,
+          startTime: booking.start_time,
+          endTime: booking.end_time,
+          durationLabel: booking.playing_duration_label,
+          totalAmount: Number(booking.estimated_total ?? 0),
+          advancePaid: Number(booking.advance_amount ?? 0),
+          remainingBalance: Number(booking.remaining_amount ?? 0),
+        })
+      : null;
+
   return {
     booking,
     auditLogs,
     extensionOptions,
+    confirmationMessagePreview,
+    razorpayConfigured: getRazorpayConfigStatus().checkoutConfigured,
+    whatsappBusinessConfigured: isWhatsAppBusinessConfigured(),
     whatsappNumber: config.settings.whatsappNumber,
     contactPhoneDisplay: config.settings.contactPhoneDisplay,
     contactPhoneRaw: config.settings.contactPhoneRaw,
