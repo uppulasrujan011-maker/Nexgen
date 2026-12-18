@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { NexgenLogo } from "@/components/brand/NexgenLogo";
+import { Footer } from "@/components/layout/Footer";
 import { TURFS } from "@/lib/config/site-data";
 import {
   BOOKING_DURATION_OPTIONS,
@@ -160,8 +161,10 @@ const emptySubscribe = () => () => {};
 
 export function BookingPageClient({
   initialConfig = DEFAULT_PUBLIC_WEBSITE_CONFIG,
+  razorpayConfigured = false,
 }: {
   initialConfig?: PublicWebsiteConfig;
+  razorpayConfigured?: boolean;
 }) {
   const { settings, turfs: configTurfs, offers: liveOffers } = initialConfig;
   const isBookingSuspended =
@@ -789,15 +792,16 @@ export function BookingPageClient({
         <div className="border-b border-white/12 pb-6 flex flex-col md:flex-row md:items-end md:justify-between gap-3">
           <div>
             <span className="text-xs font-bold uppercase tracking-widest text-[#D4FF3A]">
-              NEXGEN BOX CRICKET • SLOT REQUEST DESK
+              NEXGEN BOX CRICKET • ONLINE TURF BOOKING
             </span>
             <h1 className="mt-1 font-display text-4xl sm:text-5xl lg:text-6xl font-extrabold uppercase tracking-tight text-[#F5F5F5]">
               BOOK YOUR TURF.
             </h1>
           </div>
-          <p className="max-w-md text-xs sm:text-sm text-[#A3A3A3] leading-relaxed">
-            Submit your booking request online and send it via WhatsApp. Requests
-            remain PENDING until approved by Nexgen Admin.
+          <p className="max-w-lg text-xs sm:text-sm text-[#A3A3A3] leading-relaxed">
+            Select your turf, date, duration, and an available starting time.
+            Selected slots hold for 10 minutes during 10% online advance payment
+            (90% at venue) and confirm automatically upon backend verification.
           </p>
         </div>
 
@@ -824,7 +828,7 @@ export function BookingPageClient({
                       : "Online Booking Temporarily Unavailable"}
                   </p>
                   <p className="mt-1">
-                    Booking requests are currently disabled by Nexgen Admin. Please call{" "}
+                    Online bookings are currently disabled by Nexgen Box Cricket. Please call{" "}
                     <a
                       href={`tel:${settings.contactPhoneRaw}`}
                       className="font-bold underline text-[#D4FF3A]"
@@ -968,8 +972,8 @@ export function BookingPageClient({
                     01 — CHOOSE YOUR TURF
                   </h2>
                   <p className="text-xs text-[#A3A3A3] mt-0.5">
-                    Select Big Turf (Turf 1) or Small Turf (Turf 2). Off-peak rates
-                    highlight for{" "}
+                    Select Big Turf (Turf 1) or Small Turf (Turf 2). Confirmed
+                    hourly rates highlight for{" "}
                     <span className="text-[#F5F5F5] font-semibold">
                       {isWeekendSelected
                         ? "Weekend (Sat–Sun)"
@@ -1116,8 +1120,8 @@ export function BookingPageClient({
                   </h2>
                   <p className="text-xs text-[#A3A3A3] mt-0.5">
                     Select a date, duration (1–4 hours), and an available starting
-                    time between 6:00 AM and 12:00 AM. Pending and Booked ranges
-                    are unavailable.
+                    time between 6:00 AM and 12:00 AM. Booked, offline-blocked,
+                    and temporarily held ranges are unavailable.
                   </p>
                 </div>
                 <span
@@ -1309,7 +1313,7 @@ export function BookingPageClient({
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="h-2.5 w-2.5 rounded-full bg-amber-400/80" />
-                      Pending
+                      Held (10m)
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="h-2.5 w-2.5 rounded-full bg-[#3A3A3A] border border-white/25" />
@@ -1476,7 +1480,7 @@ export function BookingPageClient({
                     } else if (conflict.isStartPending) {
                       badge = isStartTempReserved
                         ? "Unavailable (Held)"
-                        : "Unavailable (Pending)";
+                        : "Unavailable (Held)";
                       buttonStyle =
                         "bg-amber-400/10 text-amber-200/70 border border-amber-400/30 cursor-not-allowed";
                       subStyle = "text-amber-300/80";
@@ -1593,8 +1597,9 @@ export function BookingPageClient({
                   <Info className="h-4 w-4 text-[#D4FF3A] shrink-0 mt-0.5" />
                   <span>
                     Available slots can be held temporarily for 10 minutes
-                    while completing the 10% online advance payment. Booked,
-                    offline-booked, and admin-blocked slots remain unavailable.
+                    during 10% online advance payment. Failed or expired holds
+                    automatically release the slots. Booked, offline-booked, and
+                    admin-blocked slots remain unavailable.
                   </span>
                 </div>
               </div>
@@ -1797,13 +1802,23 @@ export function BookingPageClient({
               </div>
 
               <div className="rounded-xl border border-white/12 bg-[#262626] p-5 sm:p-7">
-                <div className="border-b border-white/12 pb-4">
-                  <span className="text-xs font-bold uppercase tracking-widest text-[#D4FF3A]">
-                    VENUE GUIDELINES
-                  </span>
-                  <h3 className="mt-1 font-display text-2xl font-extrabold uppercase text-[#F5F5F5]">
-                    BOOKING RULES &amp; POLICIES
-                  </h3>
+                <div className="border-b border-white/12 pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold uppercase tracking-widest text-[#D4FF3A]">
+                      VENUE GUIDELINES
+                    </span>
+                    <h3 className="mt-1 font-display text-2xl font-extrabold uppercase text-[#F5F5F5]">
+                      BOOKING RULES &amp; POLICIES
+                    </h3>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                    <Link href="/terms" className="text-[#D4FF3A] hover:underline">
+                      Terms &amp; Conditions
+                    </Link>
+                    <Link href="/privacy" className="text-[#D4FF3A] hover:underline">
+                      Privacy Policy
+                    </Link>
+                  </div>
                 </div>
                 <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {BOOKING_RULES.map((rule) => (
@@ -1811,9 +1826,16 @@ export function BookingPageClient({
                       key={rule.id}
                       className="rounded-lg border border-white/10 bg-[#0D0D0D] p-4"
                     >
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#D4FF3A] block">
-                        {rule.title}
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#D4FF3A]">
+                          {rule.title}
+                        </span>
+                        {rule.isPlaceholder && (
+                          <span className="rounded bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300 border border-amber-400/30">
+                            Owner Review
+                          </span>
+                        )}
+                      </div>
                       <p className="mt-1 font-display text-xl font-bold uppercase text-[#F5F5F5]">
                         {rule.summary}
                       </p>
@@ -1982,13 +2004,18 @@ export function BookingPageClient({
                   {quote && (
                     <div className="rounded-lg border border-white/10 bg-[#0D0D0D] p-3 text-xs space-y-1.5">
                       <div className="flex justify-between text-[#F5F5F5]">
-                        <span>10% Online Advance (Razorpay Prep)</span>
+                        <span>
+                          10% Online Advance{" "}
+                          {razorpayConfigured
+                            ? "(Razorpay)"
+                            : "(Gateway Setup Pending)"}
+                        </span>
                         <span className="font-bold text-[#D4FF3A] tabular-nums">
                           ₹{quote.advanceAmount}
                         </span>
                       </div>
                       <div className="flex justify-between text-[#A3A3A3]">
-                        <span>90% Remaining (Pay at Venue)</span>
+                        <span>90% Remaining (Payable at Venue)</span>
                         <span className="font-semibold text-[#F5F5F5] tabular-nums">
                           ₹{quote.remainingAmount}
                         </span>
@@ -1997,6 +2024,18 @@ export function BookingPageClient({
                   )}
                 </div>
               </dl>
+
+              {!razorpayConfigured && (
+                <div className="mt-4 rounded-lg border border-amber-400/35 bg-amber-500/10 p-3 text-[11px] text-amber-100 leading-relaxed">
+                  <strong className="text-amber-300 block uppercase tracking-wider mb-0.5">
+                    Online Payment Being Configured
+                  </strong>
+                  Razorpay checkout is not connected yet. Submitting below
+                  places a 10-minute temporary slot hold only — no payment is
+                  charged right now, and bookings do not confirm until online
+                  payment is integrated and verified.
+                </div>
+              )}
 
               {submitError && (
                 <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-400/40 bg-red-500/10 p-3 text-xs text-red-300">
@@ -2020,9 +2059,13 @@ export function BookingPageClient({
                   <span>
                     {isSubmitting
                       ? "RESERVING 10-MIN HOLD..."
+                      : razorpayConfigured
+                      ? quote
+                        ? `RESERVE & PAY ₹${quote.advanceAmount} (10%)`
+                        : "RESERVE & PROCEED TO PAYMENT"
                       : quote
-                      ? `RESERVE & PAY ₹${quote.advanceAmount} (10%)`
-                      : "RESERVE & PROCEED TO PAYMENT"}
+                      ? `HOLD SLOT 10 MINS (10% ADV: ₹${quote.advanceAmount} — GATEWAY PENDING)`
+                      : "HOLD SLOT 10 MINS (PAYMENT SETUP PENDING)"}
                   </span>
                 </button>
 
@@ -2033,8 +2076,9 @@ export function BookingPageClient({
                 )}
 
                 <p className="mt-3 text-center text-[11px] text-[#A3A3A3] leading-relaxed">
-                  Holds slots for 10 minutes awaiting Razorpay 10% advance
-                  verification. Remaining 90% is payable at the turf desk.
+                  {razorpayConfigured
+                    ? "Holds slots for 10 minutes during Razorpay 10% advance verification. Failed or expired holds release automatically; 90% payable at venue."
+                    : "Holds slots for 10 minutes only. Failed or expired holds release automatically; 10% online payment / 90% venue balance applies once Razorpay goes live."}
                 </p>
               </div>
             </div>
@@ -2152,8 +2196,11 @@ export function BookingPageClient({
                 Pay 10% Advance Online
               </h3>
               <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
-                10% of the total turf amount is paid online via Razorpay (pending
-                gateway setup); the remaining 90% is payable at the venue.
+                10% of the total turf amount is paid online via Razorpay (
+                {razorpayConfigured
+                  ? "live checkout enabled"
+                  : "online gateway currently being configured"}
+                ); the remaining 90% is payable at the venue.
               </p>
             </div>
 
@@ -2162,11 +2209,12 @@ export function BookingPageClient({
                 4
               </span>
               <h3 className="font-display text-lg font-bold uppercase text-[#F5F5F5]">
-                Auto-Confirmed Instantly
+                Auto-Confirmed on Verification
               </h3>
               <p className="text-xs text-[#A3A3A3] mt-1 leading-relaxed">
-                Once payment is verified by the server, your booking changes to
-                Confirmed automatically with no manual approval delay.
+                Booking confirms automatically once backend payment verification
+                succeeds (no admin approval wait). Failed or expired holds
+                release the slots automatically.
               </p>
             </div>
           </div>
@@ -2224,7 +2272,7 @@ export function BookingPageClient({
                   : "RESERVATION HOLD EXPIRED"}
               </span>
               <h3 className="mt-2 font-display text-2xl font-extrabold uppercase text-[#F5F5F5]">
-                Slot Reserved — Payment Prep
+                10-Minute Slot Hold Created
               </h3>
               <p className="mt-1 text-xs font-mono text-[#D4FF3A]">
                 Booking Reference: #{generatedRefId}
@@ -2278,18 +2326,21 @@ export function BookingPageClient({
 
               <div className="mt-3 rounded-lg bg-[#0D0D0D] p-4 text-xs text-[#A3A3A3] text-left space-y-2 border border-amber-400/30">
                 <p className="font-semibold text-amber-300">
-                  Razorpay Checkout Pending Merchant Credentials:
+                  {razorpayConfigured
+                    ? "Complete 10% Advance Verification:"
+                    : "Online Payment Being Configured (No Charge Taken):"}
                 </p>
                 <p>
                   Your slot range is temporarily locked for{" "}
-                  <strong>10 minutes</strong> while preparing payment. Online
-                  payment gateway credentials have not been configured yet, so{" "}
-                  <strong>this booking is NOT confirmed</strong> until verified
-                  payment is integrated and processed.
+                  <strong>10 minutes</strong>.{" "}
+                  {razorpayConfigured
+                    ? "Complete your 10% Razorpay checkout to confirm this booking automatically."
+                    : "Razorpay merchant credentials are not active yet, so no real payment has been taken and this booking is NOT confirmed."}
                 </p>
                 <p>
-                  If unpaid after 10 minutes, the reservation expires
-                  automatically and releases the slots.
+                  If payment fails or remains unverified after 10 minutes, the
+                  temporary reservation expires automatically and releases the
+                  slots.
                 </p>
               </div>
 
@@ -2361,6 +2412,10 @@ export function BookingPageClient({
         )}
       </main>
 
+      <div className="mt-12">
+        <Footer settings={settings} />
+      </div>
+
       {/* MOBILE STICKY BOTTOM BAR */}
       <div className="fixed bottom-0 inset-x-0 z-40 bg-[#0D0D0D]/95 backdrop-blur-md border-t border-white/15 px-4 py-3 lg:hidden">
         <div className="mx-auto flex max-w-xl items-center justify-between gap-3">
@@ -2404,9 +2459,11 @@ export function BookingPageClient({
             <span>
               {isSubmitting
                 ? "Reserving..."
-                : quote
-                ? `Pay ₹${quote.advanceAmount}`
-                : "Proceed"}
+                : razorpayConfigured
+                ? quote
+                  ? `Pay ₹${quote.advanceAmount}`
+                  : "Proceed"
+                : "Hold 10 Mins"}
             </span>
           </button>
         </div>

@@ -20,11 +20,12 @@ import { PRICING_CONFIG } from "@/lib/config/pricing";
 export const BUSINESS_CONTACT: BusinessContactConfig = {
   brandName: "NEXGEN BOX CRICKET",
   tagline: "Premier Indoor Box Cricket Arena",
+  websiteUrl: "https://nexgen-lake.vercel.app",
   isPlaceholderContact: false,
   isAddressVerified: false,
-  addressLine1: "Nexgen Box Cricket Arena (Placeholder Street Address)",
-  addressLine2: "Main Sports Hub Road",
-  cityStatePin: "Hyderabad, Telangana",
+  addressLine1: "Nexgen Box Cricket Arena",
+  addressLine2: "Exact venue location pin verified via official Google Maps link",
+  cityStatePin: "Full street address awaiting final owner update",
   phoneDisplay: "+91 6303-423885",
   phoneRaw: "916303423885",
   whatsappNumber: "916303423885",
@@ -75,7 +76,7 @@ export const SITE_CONTENT: SiteContentConfig = {
     headline: "TWO TURFS. ENDLESS POSSIBILITIES.",
     lead: "Choose the perfect turf for your game. Whether it's a big-squad tournament on Big Turf (Turf 1) or a fast-paced casual clash on Small Turf (Turf 2), we've got you covered.",
     cricketStory:
-      "Nexgen Box Cricket operates two independent, high-performance turfs with professional grade turf surface, anti-glare floodlights, and direct WhatsApp booking.",
+      "Nexgen Box Cricket operates two independent, high-performance turfs with professional-grade turf surface, anti-glare floodlights, 10-minute temporary slot holds, and 10% advance online booking.",
     whyVisitPoints: [
       "Quality synthetic cricket turf with consistent bounce",
       "Bright overhead stadium floodlights for evening matches",

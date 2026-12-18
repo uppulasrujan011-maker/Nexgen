@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Clock, ShieldAlert, Sun } from "lucide-react";
 import { BOOKING_RULES, PRICING_CONFIG } from "@/lib/config/pricing";
 import { TURFS } from "@/lib/config/site-data";
@@ -135,7 +136,10 @@ export function RateTableAndRules({
           </div>
           <span className="inline-flex items-center gap-1.5 text-[11px] text-[#A3A3A3]">
             <ShieldAlert className="h-3.5 w-3.5 text-[#D4FF3A]" />
-            <span>Editable placeholder terms — confirm final details on WhatsApp</span>
+            <span>
+              Confirmed tariff, 10% advance structure &amp; automated booking
+              guidelines
+            </span>
           </span>
         </div>
 
@@ -143,19 +147,38 @@ export function RateTableAndRules({
           {BOOKING_RULES.map((rule) => (
             <div
               key={rule.id}
-              className="rounded-lg border border-white/10 bg-[#0D0D0D] p-4"
+              className="rounded-lg border border-white/10 bg-[#0D0D0D] p-4 flex flex-col justify-between"
             >
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[#D4FF3A] block">
-                {rule.title}
-              </span>
-              <p className="mt-1 font-display text-xl font-bold uppercase text-[#F5F5F5]">
-                {rule.summary}
-              </p>
-              <p className="mt-2 text-xs text-[#A3A3A3] leading-relaxed">
-                {rule.detail}
-              </p>
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#D4FF3A]">
+                    {rule.title}
+                  </span>
+                  {rule.isPlaceholder && (
+                    <span className="rounded bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300 border border-amber-400/30">
+                      Owner Review
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 font-display text-xl font-bold uppercase text-[#F5F5F5]">
+                  {rule.summary}
+                </p>
+                <p className="mt-2 text-xs text-[#A3A3A3] leading-relaxed">
+                  {rule.detail}
+                </p>
+              </div>
             </div>
           ))}
+        </div>
+
+        <div className="mt-5 pt-4 border-t border-white/10 flex flex-wrap items-center gap-4 text-xs text-[#A3A3A3]">
+          <span>Review full policies:</span>
+          <Link href="/terms" className="text-[#D4FF3A] hover:underline">
+            Terms &amp; Conditions
+          </Link>
+          <Link href="/privacy" className="text-[#D4FF3A] hover:underline">
+            Privacy Policy
+          </Link>
         </div>
       </div>
     </div>

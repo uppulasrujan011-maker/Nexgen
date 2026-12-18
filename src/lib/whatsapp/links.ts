@@ -30,9 +30,9 @@ export function buildWhatsAppBookingRequestMessage(
   const turfDisplay = `${data.turfName} (${data.turfCode})`;
 
   const lines = [
-    "NEXGEN BOX CRICKET — BOOKING REQUEST",
+    "NEXGEN BOX CRICKET — SLOT HOLD INQUIRY",
     `Booking Reference: #${data.referenceId}`,
-    "Status: PENDING ADMIN CONFIRMATION",
+    "Status: TEMPORARY 10-MIN HOLD (ONLINE PAYMENT BEING CONFIGURED)",
     "",
     `Customer: ${data.customerName}`,
     `Mobile: ${data.customerPhone}`,
@@ -45,11 +45,11 @@ export function buildWhatsAppBookingRequestMessage(
       ? `Pricing Tier: ${data.dayRateLabel} • ${data.timeBandLabel}`
       : `Pricing Tier: ${data.dayRateLabel}`,
     data.appliedOfferTitle ? `Offer: ${data.appliedOfferTitle}` : null,
-    `Applicable Rate: ₹${data.hourlyRate}/hour${data.isPlaceholderRate ? " (Placeholder — confirm final)" : ""}`,
-    `Estimated Total: ₹${data.estimatedTotal}${data.isPlaceholderRate ? " (Estimated)" : ""}`,
+    `Applicable Rate: ₹${data.hourlyRate}/hour${data.isPlaceholderRate ? " (Confirm final)" : ""}`,
+    `Total Booking Amount: ₹${data.estimatedTotal}`,
     data.specialRequests ? `Special Requests: ${data.specialRequests}` : null,
     "",
-    "Please review and confirm this booking request in the Admin Dashboard.",
+    "Reaching out regarding this held turf slot while online Razorpay payment integration is being finalized.",
   ].filter((line): line is string => line !== null);
 
   return lines.join("\n");

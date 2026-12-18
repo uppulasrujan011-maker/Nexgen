@@ -71,7 +71,7 @@ function getStatusBadge(status: BookingWorkflowStatus) {
     case "pending":
     default:
       return {
-        label: "Pending Admin Approval",
+        label: "Pending Review",
         className:
           "bg-amber-400/15 text-amber-300 border border-amber-400/35",
       };
@@ -690,8 +690,8 @@ export function ManageBookingClient({
 
             {booking.status !== "confirmed" ? (
               <div className="mt-5 rounded-lg border border-white/10 bg-[#0D0D0D] p-4 text-xs text-[#A3A3A3]">
-                {booking.status === "pending"
-                  ? "Extensions become available once an admin confirms this booking request."
+                {booking.status === "reserved" || booking.status === "pending"
+                  ? "Extensions become available once 10% payment is verified and this booking is confirmed."
                   : `Extension requests are disabled when booking status is ${booking.status.replace("_", " ").toUpperCase()}.`}
               </div>
             ) : booking.extension_status === "pending" ? (

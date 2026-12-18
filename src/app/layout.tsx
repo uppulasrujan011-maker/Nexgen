@@ -19,7 +19,7 @@ const inter = Inter({
 });
 
 const siteUrl =
-  process.env.NEXT_PUBLIC_SITE_URL?.trim() || "https://nexgenboxcricket.in";
+  process.env.NEXT_PUBLIC_SITE_URL?.trim() || "https://nexgen-lake.vercel.app";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
@@ -28,7 +28,7 @@ export const metadata: Metadata = {
     template: `%s | ${BUSINESS_CONTACT.brandName}`,
   },
   description:
-    "Book Big Turf (Turf 1) or Small Turf (Turf 2) at Nexgen Box Cricket. View weekday, weekend, peak, and off-peak rates, check live slots, and request bookings via WhatsApp.",
+    "Book Big Turf (Turf 1) or Small Turf (Turf 2) at Nexgen Box Cricket. View weekday & weekend rates, check real-time slot availability, hold slots for 10 minutes, and pay 10% online advance.",
   keywords: [
     "Nexgen Box Cricket",
     "Box Cricket Turf",
@@ -40,7 +40,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: `${BUSINESS_CONTACT.brandName} | Your Game. Your Turf. Your Rules.`,
     description:
-      "Two independent indoor box cricket turfs — Big Turf (Turf 1) and Small Turf (Turf 2). Check real-time slot windows and request your match via WhatsApp.",
+      "Two independent indoor box cricket turfs — Big Turf (Turf 1) and Small Turf (Turf 2). Check live slot availability, 10-minute checkout holds, and 10% advance pricing.",
     type: "website",
     url: "/",
     siteName: BUSINESS_CONTACT.brandName,
@@ -57,7 +57,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: `${BUSINESS_CONTACT.brandName} | Indoor Box Cricket Arena`,
     description:
-      "Book Big Turf (Turf 1) or Small Turf (Turf 2) online and confirm via WhatsApp.",
+      "Book Big Turf (Turf 1) or Small Turf (Turf 2) online with 10-minute temporary slot holds and 10% advance payment.",
     images: ["/images/hero-arena.webp"],
   },
 };

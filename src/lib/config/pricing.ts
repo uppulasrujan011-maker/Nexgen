@@ -105,35 +105,35 @@ export const PRICING_CONFIG: PricingSystemConfig = {
 export const BOOKING_RULES: BookingRuleItem[] = [
   {
     id: "advance",
-    title: "Advance Amount",
-    summary: "₹300 per booking",
+    title: "10% Advance & Venue Balance",
+    summary: "10% Online / 90% Venue",
     detail:
-      "Confirm your slot with a ₹300 advance (placeholder rule) upon WhatsApp acknowledgement; balance payable at venue before kickoff.",
-    isPlaceholder: true,
+      "Pay 10% of the total turf booking amount online (e.g., ₹60 on ₹600, ₹80 on ₹800, ₹100 on ₹1,000, ₹160 on ₹1,600, ₹200 on ₹2,000). The remaining 90% is payable at the venue.",
+    isPlaceholder: false,
   },
   {
-    id: "cancellation",
-    title: "Cancellation Policy",
-    summary: "6+ hours notice",
+    id: "confirmation",
+    title: "10-Min Hold & Auto-Confirm",
+    summary: "Instant on Verification",
     detail:
-      "Free cancellation or credit up to 6 hours before match start. Cancellations inside 6 hours forfeit the advance (placeholder rule).",
-    isPlaceholder: true,
+      "Selected slots are held temporarily for 10 minutes during checkout and confirm automatically after backend payment verification — no manual admin approval required. Unpaid or failed holds release automatically.",
+    isPlaceholder: false,
   },
   {
-    id: "reschedule",
-    title: "Reschedule Policy",
-    summary: "4+ hours notice",
+    id: "schedules",
+    title: "Independent Turf Schedules",
+    summary: "Big Turf & Small Turf",
     detail:
-      "One complimentary reschedule allowed at least 4 hours prior to kickoff, subject to open turf availability (placeholder rule).",
-    isPlaceholder: true,
+      "Turf 1 (Big Turf) and Turf 2 (Small Turf) operate daily from 06:00 AM to 12:00 AM on separate schedules. Offline bookings and blocked slots stay locked.",
+    isPlaceholder: false,
   },
   {
-    id: "rain",
-    title: "Rain & Weather Policy",
-    summary: "Full unused credit",
+    id: "morning_offer",
+    title: "Morning Special Offer",
+    summary: "Book 1 Hr, Play 2 Hrs",
     detail:
-      "If heavy weather interrupts play in uncovered zones or prevents kickoff, unused minutes are credited toward a new slot (placeholder rule).",
-    isPlaceholder: true,
+      "Available every day from 9:00 AM to 3:00 PM on either turf. Pay the applicable 1-hour weekday or weekend rate and get 2 hours of playing time.",
+    isPlaceholder: false,
   },
 ];
 

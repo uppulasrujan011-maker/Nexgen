@@ -18,7 +18,7 @@ export interface HeroStatItem {
 }
 
 export interface BookingRuleItem {
-  id: "advance" | "cancellation" | "reschedule" | "rain";
+  id: "advance" | "confirmation" | "schedules" | "morning_offer";
   title: string;
   summary: string;
   detail: string;
@@ -28,6 +28,7 @@ export interface BookingRuleItem {
 export interface BusinessContactConfig {
   brandName: string;
   tagline: string;
+  websiteUrl: string;
   isPlaceholderContact: boolean;
   isAddressVerified: boolean;
   addressLine1: string;

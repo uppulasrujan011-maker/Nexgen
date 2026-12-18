@@ -41,23 +41,23 @@ export function WhyChooseSection({ content }: { content?: SiteContentRecord }) {
   const steps = [
     {
       num: "1",
-      title: "Choose Turf",
-      desc: "Big Turf (Turf 1) or Small Turf (Turf 2)",
+      title: "Choose Turf & Date",
+      desc: "Select Big Turf (Turf 1) or Small Turf (Turf 2) and pick a match date",
     },
     {
       num: "2",
-      title: "Select Date & Slot",
-      desc: "Pick available hourly windows",
+      title: "Pick Duration & Slot",
+      desc: "Choose 1–4 hours and an available starting time (06:00 AM – 12:00 AM)",
     },
     {
       num: "3",
-      title: "Enter Details",
-      desc: "Captain name & mobile number",
+      title: "10-Min Hold & 10% Advance",
+      desc: "Hold selected slots for 10 mins & pay 10% online (90% payable at venue)",
     },
     {
       num: "4",
-      title: "Confirm Request",
-      desc: "Saved slot + prefilled WhatsApp message",
+      title: "Auto-Confirmed Instantly",
+      desc: "Confirmed automatically once backend verifies payment — no admin wait",
     },
   ];
 
